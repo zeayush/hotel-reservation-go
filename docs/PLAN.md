@@ -5,8 +5,10 @@
 > **Schedule:** Month 9, Week 4. 1 week (see `9_Month_Implementation_Plan.docx`).
 > **Goal:** A reservation system that never double-books. Demo: two simultaneous requests for the last room, and only one succeeds. Blog post on distributed locks in practice.
 
-> **External dependencies that don't exist yet**
-> - **Notification system (Month 5):** not built yet. This chapter defines the `notify.Notifier` interface and its types, and ships only `LogNotifier` and `RecordingNotifier`. The HTTP adapter is added once the notification system exists. See §8.
+> **File-by-file plan:** [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) goes through every file, and lists the design changes to this document (A1–A15). Where the two disagree, IMPLEMENTATION_PLAN.md wins.
+
+> **External dependencies**
+> - **Notification system (Month 5):** now built as [notification-system-go](../../notification-system-go). The hotel delivers through its Go SDK (`pkg/client`) with a `notify/http.go` adapter; `LogNotifier` stays the default for tests. See §8 and IMPLEMENTATION_PLAN.md A12.
 > - **Payment system (Month 9, after this chapter):** `payment.Provider` interface. The `fake` provider comes first, then Razorpay in test mode. The payment orchestrator replaces it later. See §6.
 
 ---
@@ -701,12 +703,7 @@ Compute the amount with integer math: `amount * percent / 100`, floored. Table-t
 
 ## 8. Notifications and reminders (interface only for now)
 
-> **Status:** the Month 5 notification system **has not been built yet.** This chapter:
-> - **Defines** the `Notifier` interface and the `Notification`, `Kind`, `Channel` and `Recipient` types.
-> - **Builds** the full scheduling pipeline: the `scheduled_notifications` table, the reminder scheduler, the worker, and outbox handlers that enqueue notifications.
-> - **Delivers** only through `LogNotifier` (default) and `RecordingNotifier` (tests).
->
-> When the notification system exists, plugging it in means adding `notify/http.go` and setting `NOTIFIER=http`. Nothing else changes.
+> **Status update:** this section was written before the Month 5 notification system existed. It now exists ([notification-system-go](../../notification-system-go)), so the chapter also builds `notify/http.go` on its `pkg/client` SDK and sets `NOTIFIER=http` in compose. The interface, the scheduling pipeline and the worker below are unchanged. What does change (SMS instead of WhatsApp, a payload frozen at enqueue time, hotel-local timestamps, the data each template requires) is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), A10–A12.
 
 ### Types and interface (`internal/notify/notifier.go`)
 
