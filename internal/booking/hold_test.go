@@ -2,7 +2,6 @@ package booking
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -10,173 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/prometheus/client_golang/prometheus"
-
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
-	"github.com/zeayush/hotel-reservation-go/internal/lock"
-	"github.com/zeayush/hotel-reservation-go/internal/platform/clock"
-	"github.com/zeayush/hotel-reservation-go/internal/store/postgres"
-	"github.com/zeayush/hotel-reservation-go/internal/testutil/pgtest"
 )
 
-func TestMain(m *testing.M) { pgtest.Main(m) }
-
-// pgStore adapts *postgres.Store to Store, as cmd/api does.
-type pgStore struct{ *postgres.Store }
-
-func (s pgStore) WithTx(ctx context.Context, fn func(Tx) error) error {
-	return s.Store.WithTx(ctx, func(tx *postgres.Tx) error { return fn(tx) })
-}
-
-// hookStore runs afterRead once, after the first ReadSlots: the gap between
-// the inventory read and the conditional update, where another writer (A3) or
-// a pause (A2) gets in.
-type hookStore struct {
-	pgStore
-	afterRead func()
-	once      sync.Once
-}
-
-func (s *hookStore) WithTx(ctx context.Context, fn func(Tx) error) error {
-	return s.pgStore.WithTx(ctx, func(tx Tx) error { return fn(&hookTx{Tx: tx, s: s}) })
-}
-
-type hookTx struct {
-	Tx
-	s *hookStore
-}
-
-func (t *hookTx) ReadSlots(ctx context.Context, rt int64, from, to domain.Date) ([]domain.Slot, error) {
-	slots, err := t.Tx.ReadSlots(ctx, rt, from, to)
-	if err == nil && t.s.afterRead != nil {
-		t.s.once.Do(t.s.afterRead)
-	}
-	return slots, err
-}
-
-type env struct {
-	svc      *Service
-	pg       *postgres.Store
-	pool     *pgxpool.Pool
-	locker   *lock.Memory
-	reg      *prometheus.Registry
-	rt       domain.RoomType
-	checkIn  domain.Date
-	checkOut domain.Date
-}
-
-type envOption func(*Deps, *env)
-
-func withConfig(edit func(*Config)) envOption {
-	return func(d *Deps, _ *env) { edit(&d.Config) }
-}
-
-func withAfterRead(fn func(e *env)) envOption {
-	return func(d *Deps, e *env) {
-		d.Store = &hookStore{pgStore: pgStore{e.pg}, afterRead: func() { fn(e) }}
-	}
-}
-
-// newEnv creates a hotel in Kolkata, a room type at ₹6,000 a night, and
-// `inventory` rooms on each of the 3 nights starting 30 days from now.
-func newEnv(t *testing.T, inventory int, opts ...envOption) *env {
-	t.Helper()
-	pool := pgtest.New(t)
-	pg := postgres.New(pool)
-	ctx := t.Context()
-	h, err := pg.CreateHotel(ctx, domain.Hotel{Name: "Demo Inn", Timezone: "Asia/Kolkata", CheckinTime: domain.TimeOfDay{Hour: 14}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt, err := pg.CreateRoomType(ctx, domain.RoomType{HotelID: h.ID, Name: "Deluxe", PricePaise: 600_000, RefundPolicy: json.RawMessage(`{"name":"full"}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	loc, _ := time.LoadLocation("Asia/Kolkata")
-	checkIn := domain.DateOf(time.Now(), loc).AddDays(30)
-	if _, err := pg.UpsertSlots(ctx, rt.ID, checkIn, checkIn.AddDays(2), inventory); err != nil {
-		t.Fatal(err)
-	}
-
-	reg := prometheus.NewRegistry()
-	e := &env{pg: pg, pool: pool, reg: reg, rt: rt, checkIn: checkIn, checkOut: checkIn.AddDays(3)}
-	e.locker = lock.NewMemory(clock.Real{}, lock.NewMetrics(reg))
-	d := Deps{Store: pgStore{pg}, Locker: e.locker, Config: DefaultConfig(), Metrics: NewMetrics(reg)}
-	for _, o := range opts {
-		o(&d, e)
-	}
-	e.svc = New(d)
-	return e
-}
-
-func (e *env) request(guest, key string) HoldRequest {
-	return HoldRequest{
-		RoomTypeID: e.rt.ID, CheckIn: e.checkIn, CheckOut: e.checkOut, Rooms: 1,
-		GuestID: guest, Guest: domain.Guest{Name: "Guest " + guest}, IdempotencyKey: key,
-	}
-}
-
-// reserved returns total_reserved per night of the stay.
-func (e *env) reserved(t *testing.T) []int {
-	t.Helper()
-	slots, err := e.pg.SlotsForHotel(context.Background(), e.rt.HotelID, e.checkIn, e.checkOut)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := make([]int, len(slots))
-	for i, sl := range slots {
-		out[i] = sl.TotalReserved
-	}
-	return out
-}
-
-func (e *env) reservationCount(t *testing.T) int {
-	t.Helper()
-	var n int
-	if err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM reservations`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
-// metric sums a counter family, filtered by one label if label != "".
-func (e *env) metric(t *testing.T, name, label, value string) float64 {
-	t.Helper()
-	fams, err := e.reg.Gather()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sum float64
-	for _, f := range fams {
-		if f.GetName() != name {
-			continue
-		}
-		for _, m := range f.GetMetric() {
-			if label != "" {
-				match := false
-				for _, lp := range m.GetLabel() {
-					if lp.GetName() == label && lp.GetValue() == value {
-						match = true
-					}
-				}
-				if !match {
-					continue
-				}
-			}
-			sum += m.GetCounter().GetValue()
-		}
-	}
-	return sum
-}
-
-func wantReserved(t *testing.T, e *env, want ...int) {
-	t.Helper()
-	got := e.reserved(t)
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("reserved per night = %v, want %v", got, want)
-	}
-}
+// Hold tests on the memory locker and real Postgres. The env helpers are in
+// env_test.go; the many-goroutine tests in concurrency_test.go.
 
 func TestHold_CreatesHoldAndReplays(t *testing.T) {
 	t.Parallel()

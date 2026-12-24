@@ -35,4 +35,7 @@ type Tx interface {
 	InsertReservation(ctx context.Context, r domain.Reservation, holdTTL time.Duration) (stored domain.Reservation, inserted bool, err error)
 	ReadSlots(ctx context.Context, rt int64, from, to domain.Date) ([]domain.Slot, error)
 	ReserveSlots(ctx context.Context, rt int64, nights []domain.Date, versions []int64, rooms int) (int64, error)
+	// NaiveReserve overwrites total_reserved, unconditionally: the naive
+	// strategy's lost update. Demo only.
+	NaiveReserve(ctx context.Context, rt int64, nights []domain.Date, reserved []int64) error
 }

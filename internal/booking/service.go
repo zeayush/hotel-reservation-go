@@ -32,6 +32,11 @@ import (
 
 // Config is booking's part of PLAN.md §12.
 type Config struct {
+	Strategy   Strategy      // BOOKING_STRATEGY
+	NaiveDelay time.Duration // NAIVE_DELAY: the naive strategy's race window
+	// Chaos honours WithChaosPause (ENABLE_DEV_ENDPOINTS, A2).
+	Chaos bool
+
 	LockTTL  time.Duration // LOCK_TTL
 	LockWait time.Duration // LOCK_WAIT
 	// LockTxGuard gives the hold transaction a deadline of the lease's
@@ -45,6 +50,8 @@ type Config struct {
 // DefaultConfig returns PLAN.md §12's defaults.
 func DefaultConfig() Config {
 	return Config{
+		Strategy:             StrategyLock,
+		NaiveDelay:           50 * time.Millisecond,
 		LockTTL:              lock.DefaultTTL,
 		LockWait:             lock.DefaultWait,
 		LockTxGuard:          true,
@@ -99,6 +106,9 @@ func New(d Deps) *Service {
 		panic("booking.New: invalid config; start from DefaultConfig")
 	case d.Config.LockTxGuard && d.Config.LockTTL <= txGuardMargin:
 		panic("booking.New: LockTxGuard needs LockTTL > 1s")
+	}
+	if _, err := ParseStrategy(string(d.Config.Strategy)); err != nil {
+		panic("booking.New: " + err.Error())
 	}
 	if d.Clock == nil {
 		d.Clock = clock.Real{}

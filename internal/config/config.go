@@ -61,6 +61,9 @@ type Config struct {
 
 // BookingConfig tunes the hold path (PLAN.md §12, A2).
 type BookingConfig struct {
+	Strategy   string // lock | optimistic | naive
+	NaiveDelay time.Duration
+
 	LockTTL  time.Duration
 	LockWait time.Duration
 	// LockTxGuard bounds the hold transaction by the lease deadline minus 1s.
@@ -102,7 +105,9 @@ func Load(getenv func(string) string) (Config, error) {
 			URL: Secret(r.str("REDIS_URL", "redis://localhost:6380/0")),
 		},
 		Booking: BookingConfig{
-			LockTTL:              r.dur("LOCK_TTL", 5*time.Second),
+			Strategy:             strings.ToLower(r.str("BOOKING_STRATEGY", "lock")),
+			NaiveDelay:           r.dur("NAIVE_DELAY", 50*time.Millisecond),
+			LockTTL:            r.dur("LOCK_TTL", 5*time.Second),
 			LockWait:             r.dur("LOCK_WAIT", 2*time.Second),
 			LockTxGuard:          r.bool("LOCK_TX_GUARD", true),
 			HoldTTL:              r.dur("HOLD_TTL", 10*time.Minute),
@@ -135,7 +140,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if k := c.AdminAPIKey.Reveal(); k != "" && len(k) < 16 {
 		r.fail("ADMIN_API_KEY", "must be at least 16 characters")
 	}
-	validateBooking(r, c.Booking)
+	validateBooking(r, c.Booking, c.DevEndpoints)
 
 	if err := r.err(); err != nil {
 		return Config{}, fmt.Errorf("config:\n%w", err)
@@ -143,7 +148,20 @@ func Load(getenv func(string) string) (Config, error) {
 	return c, nil
 }
 
-func validateBooking(r *reader, b BookingConfig) {
+func validateBooking(r *reader, b BookingConfig, dev bool) {
+	switch b.Strategy {
+	case "lock", "optimistic":
+	case "naive":
+		if !dev {
+			// Broken on purpose: never one typo away in production.
+			r.fail("BOOKING_STRATEGY", "naive needs ENABLE_DEV_ENDPOINTS=true")
+		}
+	default:
+		r.fail("BOOKING_STRATEGY", "want lock, optimistic or naive, got %q", b.Strategy)
+	}
+	if b.NaiveDelay < 0 || b.NaiveDelay > 5*time.Second {
+		r.fail("NAIVE_DELAY", "want 0..5s, got %s", b.NaiveDelay)
+	}
 	if b.LockTTL <= 0 || b.LockTTL > time.Minute {
 		r.fail("LOCK_TTL", "want (0, 1m], got %s", b.LockTTL)
 	}

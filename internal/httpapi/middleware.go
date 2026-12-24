@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"time"
 
+	"github.com/zeayush/hotel-reservation-go/internal/booking"
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/ids"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/logging"
@@ -204,6 +205,31 @@ func requireUser(ew *errorWriter) middleware {
 func userFrom(ctx context.Context) string {
 	id, _ := ctx.Value(userKey).(string)
 	return id
+}
+
+// chaos puts the X-Chaos-Pause header (a Go duration, e.g. "6s") into the
+// context for booking's A2 hook. With dev endpoints off, the header is
+// ignored, not rejected: production must behave the same whatever a client
+// sends.
+func chaos(enabled bool, ew *errorWriter) middleware {
+	return func(next http.Handler) http.Handler {
+		if !enabled {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			v := r.Header.Get("X-Chaos-Pause")
+			if v == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			d, err := time.ParseDuration(v)
+			if err != nil || d < 0 || d > booking.MaxChaosPause {
+				ew.write(w, r, domain.Invalid("X-Chaos-Pause", "want a duration up to %s, e.g. 6s", booking.MaxChaosPause))
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(booking.WithChaosPause(r.Context(), d)))
+		})
+	}
 }
 
 // statusWriter records the status code. Unwrap lets http.ResponseController

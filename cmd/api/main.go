@@ -117,13 +117,23 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	reg.MustRegister(lock.BreakerCollector(breaker))
 	locker := lock.NewRedis(rdb, breaker, clk, lock.NewMetrics(reg))
 
+	bcfg, err := bookingConfig(cfg.Booking, cfg.DevEndpoints)
+	if err != nil {
+		return err
+	}
+	log.Info("booking strategy", slog.String(logging.KeyStrategy, string(bcfg.Strategy)),
+		slog.Bool("lock_tx_guard", bcfg.LockTxGuard), slog.Bool("dev_endpoints", cfg.DevEndpoints))
+	if bcfg.Strategy == booking.StrategyNaive {
+		log.Warn("BOOKING_STRATEGY=naive: double bookings are expected (demo only)")
+	}
+
 	// TODO(payment/provider.go, Day 4): the payment provider, into booking.
 	bookings := booking.New(booking.Deps{
 		Store:   bookingStore{store},
 		Locker:  locker,
 		Clock:   clk,
 		IDs:     ids.V7{},
-		Config:  bookingConfig(cfg.Booking),
+		Config:  bcfg,
 		Metrics: booking.NewMetrics(reg),
 		Log:     log,
 	})
@@ -147,6 +157,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		AdminKey:       cfg.AdminAPIKey.Reveal(),
 		Replica:        cfg.Replica,
 		RequestTimeout: cfg.RequestTimeout,
+		DevEndpoints:   cfg.DevEndpoints,
 	})
 	return srv.Run(ctx, cfg.HTTPAddr, cfg.ShutdownDrain)
 }
@@ -160,14 +171,21 @@ func (s bookingStore) WithTx(ctx context.Context, fn func(booking.Tx) error) err
 	return s.Store.WithTx(ctx, func(tx *postgres.Tx) error { return fn(tx) })
 }
 
-func bookingConfig(c config.BookingConfig) booking.Config {
+func bookingConfig(c config.BookingConfig, dev bool) (booking.Config, error) {
+	strategy, err := booking.ParseStrategy(c.Strategy)
+	if err != nil {
+		return booking.Config{}, err
+	}
 	return booking.Config{
+		Strategy:             strategy,
+		NaiveDelay:           c.NaiveDelay,
+		Chaos:                dev,
 		LockTTL:              c.LockTTL,
 		LockWait:             c.LockWait,
 		LockTxGuard:          c.LockTxGuard,
 		HoldTTL:              c.HoldTTL,
 		OptimisticMaxRetries: c.OptimisticMaxRetries,
-	}
+	}, nil
 }
 
 // openPool connects to Postgres and pings it. withStatementTimeout sets the

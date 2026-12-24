@@ -61,6 +61,9 @@ func Start() (stop func(), err error) {
 		tcpostgres.WithUsername("test"),
 		tcpostgres.WithPassword("test"),
 		tcpostgres.BasicWaitStrategies(),
+		// Parallel tests each hold a pool of up to 10; the default 100 is too
+		// tight once the concurrency tests run beside the others.
+		testcontainers.WithCmd("postgres", "-c", "max_connections=300", "-c", "fsync=off"),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("pgtest: start postgres: %w", err)
@@ -158,7 +161,7 @@ func NewWithURL(t testing.TB) (*pgxpool.Pool, string) {
 		t.Fatalf("pgtest: parse url: %v", err)
 	}
 	// The concurrency tests need more than a handful of connections; the
-	// container allows 100 in total, shared by parallel tests.
+	// container allows 300 in total, shared by parallel tests.
 	cfg.MaxConns = 10
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {

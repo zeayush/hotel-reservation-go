@@ -67,7 +67,8 @@ func TestLoad_Booking(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := c.Booking
-	if b.LockTTL != 5*time.Second || b.LockWait != 2*time.Second || !b.LockTxGuard ||
+	if b.Strategy != "lock" || b.NaiveDelay != 50*time.Millisecond ||
+		b.LockTTL != 5*time.Second || b.LockWait != 2*time.Second || !b.LockTxGuard ||
 		b.HoldTTL != 10*time.Minute || b.OptimisticMaxRetries != 5 {
 		t.Errorf("booking defaults = %+v", b)
 	}
@@ -82,6 +83,10 @@ func TestLoad_Booking(t *testing.T) {
 		{"hold too short", map[string]string{"HOLD_TTL": "30s"}, "HOLD_TTL"},
 		{"no retries", map[string]string{"OPTIMISTIC_MAX_RETRIES": "0"}, "OPTIMISTIC_MAX_RETRIES"},
 		{"negative wait", map[string]string{"LOCK_WAIT": "-1s"}, "LOCK_WAIT"},
+		{"optimistic", map[string]string{"BOOKING_STRATEGY": "Optimistic"}, ""},
+		{"unknown strategy", map[string]string{"BOOKING_STRATEGY": "mutex"}, "BOOKING_STRATEGY"},
+		{"naive outside dev", map[string]string{"BOOKING_STRATEGY": "naive"}, "BOOKING_STRATEGY"},
+		{"naive in dev", map[string]string{"BOOKING_STRATEGY": "naive", "ENABLE_DEV_ENDPOINTS": "true"}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

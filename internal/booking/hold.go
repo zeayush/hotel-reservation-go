@@ -37,6 +37,8 @@ type HoldResult struct {
 //
 //  1. validate (today in the hotel's timezone); load the room type
 //  2. fast path: the key is already used → replay or IDEMPOTENCY_MISMATCH
+//     then by Config.Strategy (strategy.go): lock (below), optimistic (steps
+//     4-5 without a lease), or naive (broken on purpose)
 //  3. lease the stay's slot keys
 //     unavailable → optimistic path; contention → replay check, then SLOT_BUSY
 //  4. one transaction, under the A2 deadline guard:
@@ -47,7 +49,7 @@ type HoldResult struct {
 // TODO(booking/hold.go + payment, Day 4): step 9, CreateOrder after release,
 // recorded in payment_orders (A6); a failure still returns the hold.
 func (s *Service) Hold(ctx context.Context, req HoldRequest) (res HoldResult, err error) {
-	defer func() { s.m.hold(outcomeOf(res, err)) }()
+	defer func() { s.m.hold(string(s.cfg.Strategy), outcomeOf(res, err)) }()
 
 	req = req.normalized()
 	if req.RoomTypeID <= 0 {
@@ -78,12 +80,25 @@ func (s *Service) Hold(ctx context.Context, req HoldRequest) (res HoldResult, er
 		return res, err
 	}
 
-	lease, err := s.locker.AcquireAll(ctx, lock.Keys(rt.ID, r.Nights()),
+	switch s.cfg.Strategy {
+	case StrategyOptimistic:
+		return s.optimisticHold(ctx, r, ttl)
+	case StrategyNaive:
+		return s.naiveHold(ctx, r, ttl)
+	case StrategyLock:
+	}
+	return s.lockedHold(ctx, r, ttl)
+}
+
+// lockedHold is steps 3-6 of Hold: the default strategy.
+func (s *Service) lockedHold(ctx context.Context, r domain.Reservation, ttl time.Duration) (res HoldResult, err error) {
+	lease, err := s.locker.AcquireAll(ctx, lock.Keys(r.RoomTypeID, r.Nights()),
 		lock.AcquireOptions{TTL: s.cfg.LockTTL, Wait: s.cfg.LockWait})
 	switch {
 	case errors.Is(err, lock.ErrUnavailable):
 		s.m.fallback()
-		s.log.WarnContext(ctx, "lock backend unavailable; optimistic fallback", logging.Err(err))
+		s.log.WarnContext(ctx, "lock backend unavailable; optimistic fallback",
+			slog.String(logging.KeyStrategy, string(s.cfg.Strategy)), logging.Err(err))
 		return s.optimisticHold(ctx, r, ttl)
 	case errors.Is(err, lock.ErrNotAcquired):
 		// A duplicate of a slow original waits on the original's lease. If the
@@ -91,7 +106,7 @@ func (s *Service) Hold(ctx context.Context, req HoldRequest) (res HoldResult, er
 		if res, ok, err := s.replay(ctx, r); ok || err != nil {
 			return res, err
 		}
-		return HoldResult{}, fmt.Errorf("hold room type %d: %w", rt.ID, domain.ErrSlotBusy)
+		return HoldResult{}, fmt.Errorf("hold room type %d: %w", r.RoomTypeID, domain.ErrSlotBusy)
 	case err != nil:
 		return HoldResult{}, fmt.Errorf("hold: acquire slot locks: %w", err)
 	}
@@ -189,8 +204,10 @@ func (s *Service) holdTx(ctx context.Context, r domain.Reservation, ttl time.Dur
 			dates[i], versions[i] = sl.Date, sl.Version
 		}
 
-		// TODO(booking/chaos.go, Day 3): s.pauseAfterRead(ctx). The A2 hook
-		// belongs exactly here, between the read and the conditional update.
+		// A2: the chaos hook sits exactly here, between the read and the
+		// conditional update, so a stalled holder reaches the update with
+		// the versions it read before its lease expired.
+		s.pauseAfterRead(ctx)
 
 		n, err := tx.ReserveSlots(ctx, r.RoomTypeID, dates, versions, r.Rooms)
 		if err != nil {

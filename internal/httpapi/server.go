@@ -52,6 +52,8 @@ type Deps struct {
 	AdminKey       string
 	Replica        string        // X-Served-By
 	RequestTimeout time.Duration // default 10s
+	// DevEndpoints enables dev-only inputs: the X-Chaos-Pause header (A2).
+	DevEndpoints bool
 }
 
 // Server is the API's HTTP handler plus its lifecycle.
@@ -118,12 +120,10 @@ func New(d Deps) *Server {
 
 	// Guest.
 	handle("GET /v1/hotels/{hotelID}/availability", h.availability)
-	handle("POST /v1/reservations", h.createReservation, user)
+	handle("POST /v1/reservations", h.createReservation, user, chaos(d.DevEndpoints, ew))
 	handle("GET /v1/reservations", h.listReservations, user)
 	handle("GET /v1/reservations/{id}", h.getReservation, user)
 	// TODO(booking/cancel.go, Day 5): POST /v1/reservations/{id}/cancel.
-	// TODO(booking/chaos.go, Day 3): X-Chaos-Pause into the context, only
-	// when ENABLE_DEV_ENDPOINTS is set (A2).
 
 	// Unmatched requests get the JSON envelope too, not the mux's plain-text
 	// "404 page not found". The cost: a wrong method on a known path is a 404

@@ -174,6 +174,31 @@ func (t *Tx) ReserveSlots(ctx context.Context, rt int64, nights []domain.Date, v
 	return tag.RowsAffected(), nil
 }
 
+// naiveReserveSQL is the naive strategy's write: the value computed from a
+// stale read, written back with no version check and no bound. Demo only.
+// The CHECK passes (each write is valid on its own); the invariant check
+// catches the lost update.
+const naiveReserveSQL = `
+UPDATE room_inventory ri
+   SET total_reserved = u.reserved, updated_at = now()
+  FROM unnest($2::date[], $3::bigint[]) AS u(stay_date, reserved)
+ WHERE ri.room_type_id = $1 AND ri.stay_date = u.stay_date`
+
+// NaiveReserve sets total_reserved of each night to the paired value.
+func (t *Tx) NaiveReserve(ctx context.Context, rt int64, nights []domain.Date, reserved []int64) error {
+	if len(nights) != len(reserved) {
+		return fmt.Errorf("naive reserve: %d nights but %d values", len(nights), len(reserved))
+	}
+	dates := make([]time.Time, len(nights))
+	for i, d := range nights {
+		dates[i] = d.Time()
+	}
+	if _, err := t.tx.Exec(ctx, naiveReserveSQL, rt, dates, reserved); err != nil {
+		return fmt.Errorf("naive reserve room type %d: %w", rt, mapErr(err))
+	}
+	return nil
+}
+
 func scanSlot(row pgx.CollectableRow) (domain.Slot, error) {
 	var (
 		sl domain.Slot
