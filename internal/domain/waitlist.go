@@ -6,10 +6,10 @@ import (
 	"github.com/google/uuid"
 )
 
-// WaitlistStatus is a waitlist entry's state (PLAN.md §1):
+// WaitlistStatus is a waitlist entry's state:
 //
 //	WAITING → OFFERED (a hold exists for them) → FULFILLED (paid) | EXPIRED (offer lapsed)
-//	WAITING | OFFERED → CANCELLED (the guest left)
+//	WAITING | OFFERED → CANCELED (the guest left)
 type WaitlistStatus string
 
 // Waitlist statuses. The values match the Postgres enum.
@@ -18,7 +18,7 @@ const (
 	WaitlistOffered   WaitlistStatus = "OFFERED"
 	WaitlistFulfilled WaitlistStatus = "FULFILLED"
 	WaitlistExpired   WaitlistStatus = "EXPIRED"
-	WaitlistCancelled WaitlistStatus = "CANCELLED"
+	WaitlistCanceled  WaitlistStatus = "CANCELED"
 )
 
 // Active reports whether the entry is still in the queue or holding an offer.
@@ -26,7 +26,7 @@ func (s WaitlistStatus) Active() bool {
 	switch s {
 	case WaitlistWaiting, WaitlistOffered:
 		return true
-	case WaitlistFulfilled, WaitlistExpired, WaitlistCancelled:
+	case WaitlistFulfilled, WaitlistExpired, WaitlistCanceled:
 		return false
 	}
 	return false
@@ -35,6 +35,7 @@ func (s WaitlistStatus) Active() bool {
 // WaitlistEntry is a guest waiting for a sold-out stay.
 type WaitlistEntry struct {
 	ID                   uuid.UUID
+	HotelID              int64
 	RoomTypeID           int64
 	CheckIn              Date
 	CheckOut             Date

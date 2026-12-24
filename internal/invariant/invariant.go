@@ -18,18 +18,20 @@ import (
 // psqlOnlyMarker separates the view (run from Go) from the psql-only report.
 const psqlOnlyMarker = "-- @psql-only"
 
-// Violation is one room-night whose counters disagree with its reservations.
+// Violation is one room-night whose counter disagrees with its reservations,
+// or whose reservations exceed its capacity.
 type Violation struct {
 	RoomTypeID     int64
 	StayDate       time.Time
 	TotalInventory int
+	OverbookingPct int
 	TotalReserved  int // what room_inventory says
 	ActualReserved int // what the live reservations add up to
 }
 
 func (v Violation) String() string {
-	return fmt.Sprintf("room type %d, %s: inventory %d, reserved %d, actually held %d",
-		v.RoomTypeID, v.StayDate.Format(time.DateOnly), v.TotalInventory, v.TotalReserved, v.ActualReserved)
+	return fmt.Sprintf("room type %d, %s: inventory %d (+%d%%), reserved %d, actually held %d",
+		v.RoomTypeID, v.StayDate.Format(time.DateOnly), v.TotalInventory, v.OverbookingPct, v.TotalReserved, v.ActualReserved)
 }
 
 // Load reads the check from path and returns the statement that creates the
@@ -62,14 +64,14 @@ func Check(ctx context.Context, pool *pgxpool.Pool, viewSQL string) ([]Violation
 		return nil, fmt.Errorf("invariant check: create view: %w", err)
 	}
 	rows, err := conn.Query(ctx, `
-SELECT room_type_id, stay_date, total_inventory, total_reserved, actual_reserved
+SELECT room_type_id, stay_date, total_inventory, overbooking_pct, total_reserved, actual_reserved
   FROM invariant_violations ORDER BY room_type_id, stay_date`)
 	if err != nil {
 		return nil, fmt.Errorf("invariant check: %w", err)
 	}
 	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Violation, error) {
 		var v Violation
-		err := row.Scan(&v.RoomTypeID, &v.StayDate, &v.TotalInventory, &v.TotalReserved, &v.ActualReserved)
+		err := row.Scan(&v.RoomTypeID, &v.StayDate, &v.TotalInventory, &v.OverbookingPct, &v.TotalReserved, &v.ActualReserved)
 		return v, err
 	})
 	if err != nil {

@@ -1,17 +1,18 @@
-// Package booking is the critical section (PLAN.md §5): holding inventory
-// without ever double-booking it. Three layers guard every hold:
+// Package booking is the Reservation service (§5, §6): holding inventory
+// without ever double-booking it. Three guards protect every hold:
 //
-//  1. a Redis lease over the stay's slot keys (internal/lock), which sheds
-//     contention before it reaches Postgres;
-//  2. a conditional UPDATE that matches only the row versions it read;
-//  3. the reserved_bounds CHECK constraint.
+//  1. a Redis lock over the stay's slot keys (internal/lock, F11), which turns
+//     contention away before it reaches Postgres;
+//  2. a conditional UPDATE that matches only the row versions it read (F12);
+//  3. the reserved_bounds CHECK constraint (F13).
 //
-// Layer 1 can be lost (a GC pause, a Redis failover) and the code assumes it
-// will be; layers 2 and 3 are the guarantee.
+// The lock can be lost (its TTL runs out under a slow holder, Redis fails
+// over) and the code assumes it will be; the version check and the constraint
+// are the guarantee.
 //
-// Global lock order, which every path follows (Conventions §6): Redis slot
-// locks (by date) → reservation row → inventory rows (by date) → waitlist entry
-// row → refund row. Breaking it deadlocks Redis against Postgres.
+// Global lock order, which every path follows (§5.3): Redis slot locks (by
+// date) → reservation row → inventory rows (by date) → waitlist entry row.
+// Breaking it deadlocks Redis against Postgres.
 package booking
 
 import (
@@ -30,45 +31,29 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/platform/logging"
 )
 
-// Config is booking's part of PLAN.md §12.
+// Config is booking's part of §11.
 type Config struct {
-	Strategy   Strategy      // BOOKING_STRATEGY
-	NaiveDelay time.Duration // NAIVE_DELAY: the naive strategy's race window
-	// Chaos honours WithChaosPause (ENABLE_DEV_ENDPOINTS, A2).
-	Chaos bool
-
-	LockTTL  time.Duration // LOCK_TTL
-	LockWait time.Duration // LOCK_WAIT
-	// LockTxGuard gives the hold transaction a deadline of the lease's
-	// deadline minus txGuardMargin, so the lease can't expire while the
-	// transaction still writes (LOCK_TX_GUARD, A2).
-	LockTxGuard          bool
+	LockTTL              time.Duration // LOCK_TTL
+	LockWait             time.Duration // LOCK_WAIT
 	HoldTTL              time.Duration // HOLD_TTL
 	OptimisticMaxRetries int           // OPTIMISTIC_MAX_RETRIES
 }
 
-// DefaultConfig returns PLAN.md §12's defaults.
+// DefaultConfig returns §11's defaults.
 func DefaultConfig() Config {
 	return Config{
-		Strategy:             StrategyLock,
-		NaiveDelay:           50 * time.Millisecond,
 		LockTTL:              lock.DefaultTTL,
 		LockWait:             lock.DefaultWait,
-		LockTxGuard:          true,
 		HoldTTL:              10 * time.Minute,
 		OptimisticMaxRetries: 5,
 	}
 }
 
-// txGuardMargin is subtracted from the lease deadline. A whole second, not a
-// few milliseconds, because Lease.Deadline over-estimates Redis's own expiry.
-const txGuardMargin = time.Second
-
 // optimisticBackoff is the first optimistic retry's jitter ceiling; it doubles
-// per attempt: 10, 20, 40, 80, 160ms (PLAN.md §5).
+// per attempt: 10, 20, 40, 80, 160ms.
 const optimisticBackoff = 10 * time.Millisecond
 
-// currency is the only one supported (README: limitations).
+// currency is the only one supported.
 const currency = "INR"
 
 // listLimit caps GET /v1/reservations.
@@ -76,13 +61,12 @@ const listLimit = 50
 
 // Deps are the Service's collaborators. Store and Locker are required.
 type Deps struct {
-	Store   Store
-	Locker  lock.Locker
-	Clock   clock.Clock  // default clock.Real
-	IDs     ids.Gen      // default ids.V7
-	Config  Config       // zero fields are not defaulted: use DefaultConfig
-	Metrics *Metrics     // may be nil
-	Log     *slog.Logger // default discards
+	Store  Store
+	Locker lock.Locker
+	Clock  clock.Clock  // default clock.Real
+	IDs    ids.Gen      // default ids.V7
+	Config Config       // zero fields are not defaulted: use DefaultConfig
+	Log    *slog.Logger // default discards
 }
 
 // Service books rooms.
@@ -92,7 +76,6 @@ type Service struct {
 	clock  clock.Clock
 	ids    ids.Gen
 	cfg    Config
-	m      *Metrics
 	log    *slog.Logger
 }
 
@@ -104,11 +87,6 @@ func New(d Deps) *Service {
 		panic("booking.New: missing dependency")
 	case d.Config.LockTTL <= 0 || d.Config.HoldTTL <= 0 || d.Config.OptimisticMaxRetries < 1:
 		panic("booking.New: invalid config; start from DefaultConfig")
-	case d.Config.LockTxGuard && d.Config.LockTTL <= txGuardMargin:
-		panic("booking.New: LockTxGuard needs LockTTL > 1s")
-	}
-	if _, err := ParseStrategy(string(d.Config.Strategy)); err != nil {
-		panic("booking.New: " + err.Error())
 	}
 	if d.Clock == nil {
 		d.Clock = clock.Real{}
@@ -119,10 +97,7 @@ func New(d Deps) *Service {
 	if d.Log == nil {
 		d.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{
-		store: d.Store, locker: d.Locker, clock: d.Clock, ids: d.IDs,
-		cfg: d.Config, m: d.Metrics, log: d.Log,
-	}
+	return &Service{store: d.Store, locker: d.Locker, clock: d.Clock, ids: d.IDs, cfg: d.Config, log: d.Log}
 }
 
 // Get returns one of the guest's reservations. Another guest's reservation is
@@ -144,26 +119,15 @@ func (s *Service) List(ctx context.Context, guestID string) ([]domain.Reservatio
 	return s.store.ReservationsForGuest(ctx, guestID, listLimit)
 }
 
-// txContext is the A2 guard: with LockTxGuard, the transaction must finish
-// txGuardMargin before the lease could expire, so a holder that stalled (a GC
-// pause) fails on its next statement instead of writing under a lost lease.
-func (s *Service) txContext(ctx context.Context, lease lock.Lease) (context.Context, context.CancelFunc) {
-	if !s.cfg.LockTxGuard {
-		return ctx, func() {}
-	}
-	return context.WithDeadline(ctx, lease.Deadline().Add(-txGuardMargin))
-}
-
 // release frees the lease even if ctx is done. A lease that had expired is
-// counted as lost by the lock package (once per lease, A3); here it's only
-// logged. Release is idempotent, so a deferred call after an explicit one is
-// harmless.
+// only logged: the version check covered the gap. Release is idempotent, so a
+// deferred call after an explicit one is harmless.
 func (s *Service) release(ctx context.Context, lease lock.Lease) {
 	err := lock.ReleaseDetached(ctx, lease)
 	switch {
 	case err == nil:
 	case errors.Is(err, lock.ErrLockLost):
-		s.log.WarnContext(ctx, "lease expired before release; layer 2 still held",
+		s.log.WarnContext(ctx, "lease expired before release; the version check still held",
 			logging.Token(lease.Token()), logging.Err(err))
 	default:
 		s.log.WarnContext(ctx, "lease release failed; keys expire with their TTL",

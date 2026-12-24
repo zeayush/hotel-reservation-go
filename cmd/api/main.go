@@ -1,6 +1,6 @@
 // Command api serves the hotel reservation REST API.
 //
-//	api                     serve HTTP (HTTP_ADDR)
+//	api                     serve HTTP (HTTP_ADDR) and run the background jobs
 //	api migrate up|down|status
 //	api healthcheck         GET /healthz on this host; exit 0 if 200 (distroless
 //	                        has no curl, so compose healthchecks run this)
@@ -16,17 +16,17 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata" // hotel timezones must load in a distroless image
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/zeayush/hotel-reservation-go/internal/booking"
+	"github.com/zeayush/hotel-reservation-go/internal/catalog"
 	"github.com/zeayush/hotel-reservation-go/internal/config"
 	"github.com/zeayush/hotel-reservation-go/internal/httpapi"
 	"github.com/zeayush/hotel-reservation-go/internal/inventory"
@@ -34,6 +34,8 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/platform/clock"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/ids"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/logging"
+	"github.com/zeayush/hotel-reservation-go/internal/platform/run"
+	"github.com/zeayush/hotel-reservation-go/internal/rates"
 	"github.com/zeayush/hotel-reservation-go/internal/store/postgres"
 	"github.com/zeayush/hotel-reservation-go/migrations"
 )
@@ -70,8 +72,7 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return exitUsage
 	}
-	log := logging.New(os.Stderr, cfg.LogFormat, cfg.LogLevel).
-		With(slog.String(logging.KeyReplica, cfg.Replica))
+	log := logging.New(os.Stderr, cfg.LogFormat, cfg.LogLevel)
 
 	switch {
 	case len(args) == 0:
@@ -89,6 +90,9 @@ func run(args []string) int {
 	return exitOK
 }
 
+// Job intervals (§7).
+const inventoryWindowEvery = time.Hour
+
 func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	log.Info("starting api", slog.String("version", version))
 
@@ -104,61 +108,58 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	defer func() { _ = rdb.Close() }()
 
-	reg := prometheus.NewRegistry()
-	reg.MustRegister(
-		collectors.NewGoCollector(),
-		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
-	)
-
 	clk := clock.Real{}
 	store := postgres.New(pool)
+	inv := inventory.New(store, clk, cfg.InventoryWindowDays)
 
-	breaker := lock.NewBreaker(clk, 0, 0)
-	reg.MustRegister(lock.BreakerCollector(breaker))
-	locker := lock.NewRedis(rdb, breaker, clk, lock.NewMetrics(reg))
-
-	bcfg, err := bookingConfig(cfg.Booking, cfg.DevEndpoints)
-	if err != nil {
-		return err
-	}
-	log.Info("booking strategy", slog.String(logging.KeyStrategy, string(bcfg.Strategy)),
-		slog.Bool("lock_tx_guard", bcfg.LockTxGuard), slog.Bool("dev_endpoints", cfg.DevEndpoints))
-	if bcfg.Strategy == booking.StrategyNaive {
-		log.Warn("BOOKING_STRATEGY=naive: double bookings are expected (demo only)")
-	}
-
-	// TODO(payment/provider.go, Day 4): the payment provider, into booking.
+	// TODO(payment, Day 5): the fake provider, into booking.
 	bookings := booking.New(booking.Deps{
-		Store:   bookingStore{store},
-		Locker:  locker,
-		Clock:   clk,
-		IDs:     ids.V7{},
-		Config:  bcfg,
-		Metrics: booking.NewMetrics(reg),
-		Log:     log,
+		Store:  bookingStore{store},
+		Locker: lock.NewRedis(rdb, clk),
+		Clock:  clk,
+		IDs:    ids.V7{},
+		Config: booking.Config{
+			LockTTL:              cfg.Booking.LockTTL,
+			LockWait:             cfg.Booking.LockWait,
+			HoldTTL:              cfg.Booking.HoldTTL,
+			OptimisticMaxRetries: cfg.Booking.OptimisticMaxRetries,
+		},
+		Log: log,
 	})
 
 	srv := httpapi.New(httpapi.Deps{
-		Log:          log,
-		Registry:     reg,
-		Clock:        clk,
-		IDs:          ids.V7{},
-		Inventory:    inventory.New(store),
-		Booking:      bookings,
-		PingPostgres: store.Ping,
-		PingRedis: func(ctx context.Context) error {
-			// Degraded while the lock breaker isn't closed, even if a ping
-			// would get through: bookings are on the fallback path.
-			if s := breaker.State(); s != lock.Closed {
-				return fmt.Errorf("lock breaker %s", s)
-			}
-			return rdb.Ping(ctx).Err()
-		},
+		Log:            log,
+		Clock:          clk,
+		IDs:            ids.V7{},
+		Catalog:        catalog.New(store, clk),
+		Rates:          rates.New(store),
+		Inventory:      inv,
+		Booking:        bookings,
+		PingPostgres:   store.Ping,
+		PingRedis:      func(ctx context.Context) error { return rdb.Ping(ctx).Err() },
 		AdminKey:       cfg.AdminAPIKey.Reveal(),
-		Replica:        cfg.Replica,
 		RequestTimeout: cfg.RequestTimeout,
-		DevEndpoints:   cfg.DevEndpoints,
 	})
+
+	// The background jobs (§7) live as long as the server. They stop when it
+	// has drained, so nothing they do races the shutdown of the pool.
+	jobCtx, stopJobs := context.WithCancel(context.WithoutCancel(ctx))
+	var jobs sync.WaitGroup
+	defer func() {
+		stopJobs()
+		jobs.Wait()
+	}()
+	jobs.Go(func() {
+		_ = run.Every(jobCtx, "inventory_window", inventoryWindowEvery, log, func(ctx context.Context) error {
+			n, err := inv.FillWindow(ctx)
+			if n > 0 {
+				log.Info("inventory window filled", slog.Int64("slots", n), slog.Int("days", cfg.InventoryWindowDays))
+			}
+			return err
+		})
+	})
+	// TODO(Day 5): expiry, refunds. TODO(Day 6): reminders, waitlist.
+
 	return srv.Run(ctx, cfg.HTTPAddr, cfg.ShutdownDrain)
 }
 
@@ -169,23 +170,6 @@ type bookingStore struct{ *postgres.Store }
 
 func (s bookingStore) WithTx(ctx context.Context, fn func(booking.Tx) error) error {
 	return s.Store.WithTx(ctx, func(tx *postgres.Tx) error { return fn(tx) })
-}
-
-func bookingConfig(c config.BookingConfig, dev bool) (booking.Config, error) {
-	strategy, err := booking.ParseStrategy(c.Strategy)
-	if err != nil {
-		return booking.Config{}, err
-	}
-	return booking.Config{
-		Strategy:             strategy,
-		NaiveDelay:           c.NaiveDelay,
-		Chaos:                dev,
-		LockTTL:              c.LockTTL,
-		LockWait:             c.LockWait,
-		LockTxGuard:          c.LockTxGuard,
-		HoldTTL:              c.HoldTTL,
-		OptimisticMaxRetries: c.OptimisticMaxRetries,
-	}, nil
 }
 
 // openPool connects to Postgres and pings it. withStatementTimeout sets the
@@ -214,10 +198,10 @@ func openPool(ctx context.Context, c config.PGConfig, withStatementTimeout bool)
 	return pool, nil
 }
 
-// openRedis builds the client with PLAN.md §4's short timeouts, so a dead Redis
-// sends bookings to the fallback within about 200ms instead of hanging them.
-// An unreachable Redis at start is a warning, not an error: the API serves
-// degraded (PLAN.md §5) and go-redis reconnects on its own.
+// openRedis builds the client with §5.2's short timeouts (200ms dial, 100ms
+// read), so a dead Redis sends bookings to the optimistic fallback quickly
+// instead of hanging them. An unreachable Redis at start is a warning, not an
+// error: the API serves degraded and go-redis reconnects on its own.
 func openRedis(ctx context.Context, c config.RedisConfig, log *slog.Logger) (*redis.Client, error) {
 	opt, err := redis.ParseURL(c.URL.Reveal())
 	if err != nil {
@@ -282,7 +266,7 @@ func migrate(ctx context.Context, cfg config.Config, log *slog.Logger, cmd strin
 // healthcheck GETs /healthz on the local listener and returns 0 on 200.
 func healthcheck(ctx context.Context, addr string) int {
 	if addr == "" {
-		addr = ":8080"
+		addr = ":8081"
 	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {

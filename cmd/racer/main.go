@@ -1,13 +1,14 @@
-// Command racer is the demo (PLAN.md §14): it seeds one room type through the
-// admin API, fires N booking requests at the same instant through nginx to
-// the API replicas, prints who won, and runs the invariant check.
+// Command racer is the demo (IMPLEMENTATION_PLAN.md §13, F25): it seeds one
+// room type through the admin API, fires N booking requests at the API at the
+// same instant, prints who won, and runs the invariant check.
 //
-//	go run ./cmd/racer --n 2                    # make demo: exactly one wins
-//	go run ./cmd/racer --n 500 --inventory 10   # make demo-storm
+//	go run ./cmd/racer --n 2                                    # make demo: exactly one wins
+//	go run ./cmd/racer --n 500 --inventory 10                   # make demo-storm: exactly 10
+//	go run ./cmd/racer --n 500 --inventory 10 --overbooking 10  # exactly 11
 //
-// Exit status: 0 if exactly min(n, inventory) requests held a room and the
-// invariant check found nothing; 1 otherwise (make demo-naive shows this); 2
-// for bad flags or a failed setup.
+// Overbooking defaults to 0, so the room count is the answer. Exit status: 0
+// if exactly min(n, capacity) requests held a room and the invariant check
+// found nothing; 1 otherwise; 2 for bad flags or a failed setup.
 package main
 
 import (
@@ -31,12 +32,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/zeayush/hotel-reservation-go/internal/domain"
 	"github.com/zeayush/hotel-reservation-go/internal/invariant"
 )
 
 type options struct {
-	url, adminKey, db, invariantPath string
-	n, inventory, nights, daysAhead  int
+	url, adminKey, db, invariantPath             string
+	n, inventory, overbooking, nights, daysAhead int
 	timeout                          time.Duration
 	strict                           bool
 }
@@ -54,13 +56,14 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "racer: seed:", err)
 		return 2
 	}
-	fmt.Printf("→ seeded hotel %q, room type %q (id %d): %d room(s) on %s for %d night(s)\n",
-		"Demo Inn", "Deluxe", seeded.roomTypeID, o.inventory, seeded.checkIn, o.nights)
+	capacity := domain.Capacity(o.inventory, o.overbooking)
+	fmt.Printf("→ seeded hotel %q, room type %q (id %d): %d room(s) +%d%% overbooking on %s for %d night(s)\n",
+		"Demo Inn", "Deluxe", seeded.roomTypeID, o.inventory, o.overbooking, seeded.checkIn, o.nights)
 
 	warmUp(ctx, client, o)
-	fmt.Printf("→ firing %d requests simultaneously through %s\n\n", o.n, o.url)
+	fmt.Printf("→ firing %d requests simultaneously at %s\n\n", o.n, o.url)
 	results := fire(ctx, client, o, seeded)
-	ok := report(results, o)
+	ok := report(results, capacity)
 
 	violations, err := checkInvariant(ctx, o)
 	if err != nil {
@@ -69,7 +72,7 @@ func run() int {
 	}
 	printInvariant(violations)
 
-	want := min(o.n, o.inventory)
+	want := min(o.n, capacity)
 	switch {
 	case len(violations) > 0:
 		return 1
@@ -82,20 +85,21 @@ func run() int {
 
 func parseFlags() options {
 	var o options
-	flag.StringVar(&o.url, "url", envOr("RACER_URL", "http://localhost:8081"), "API base URL (nginx)")
+	flag.StringVar(&o.url, "url", envOr("RACER_URL", "http://localhost:8081"), "API base URL")
 	flag.StringVar(&o.adminKey, "admin-key", envOr("ADMIN_API_KEY", "dev-admin-key-change-me"), "X-Admin-Key for seeding")
 	flag.StringVar(&o.db, "db", envOr("DATABASE_URL", "postgres://hotel:hotel@localhost:5433/hotel?sslmode=disable"),
 		"Postgres URL for the invariant check")
 	flag.StringVar(&o.invariantPath, "invariant", "scripts/invariant_check.sql", "invariant check SQL")
 	flag.IntVar(&o.n, "n", 2, "simultaneous requests")
 	flag.IntVar(&o.inventory, "inventory", 1, "rooms per night")
+	flag.IntVar(&o.overbooking, "overbooking", 0, "the hotel's overbooking percentage (the book's default is 10)")
 	flag.IntVar(&o.nights, "nights", 1, "nights per stay")
 	flag.IntVar(&o.daysAhead, "days-ahead", 30, "check-in this many days after today (hotel time)")
 	flag.DurationVar(&o.timeout, "timeout", 30*time.Second, "per-request timeout")
-	flag.BoolVar(&o.strict, "strict", true, "fail unless exactly min(n, inventory) requests hold a room")
+	flag.BoolVar(&o.strict, "strict", true, "fail unless exactly min(n, capacity) requests hold a room")
 	flag.Parse()
-	if o.n < 1 || o.inventory < 0 || o.nights < 1 || o.nights > 30 || o.daysAhead < 0 {
-		fmt.Fprintln(os.Stderr, "racer: want --n >= 1, --inventory >= 0, --nights 1..30, --days-ahead >= 0")
+	if o.n < 1 || o.inventory < 0 || o.overbooking < 0 || o.overbooking > 100 || o.nights < 1 || o.nights > 30 || o.daysAhead < 0 {
+		fmt.Fprintln(os.Stderr, "racer: want --n >= 1, --inventory >= 0, --overbooking 0..100, --nights 1..30, --days-ahead >= 0")
 		os.Exit(2)
 	}
 	return o
@@ -110,7 +114,7 @@ func envOr(key, def string) string {
 
 // newClient keeps a connection per request open, so the requests leave
 // together: with connection setup in the way they'd spread out and there'd be
-// no race to show (IMPLEMENTATION_PLAN.md, racer gotcha).
+// no race to show.
 func newClient(n int, timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout: timeout,
@@ -145,7 +149,8 @@ func seed(ctx context.Context, c *http.Client, o options) (seeded, error) {
 
 	var hotel struct{ ID int64 }
 	if err := call(ctx, c, http.MethodPost, o.url+"/v1/hotels", admin,
-		map[string]any{"name": "Demo Inn", "timezone": "Asia/Kolkata"}, http.StatusCreated, &hotel); err != nil {
+		map[string]any{"name": "Demo Inn", "timezone": "Asia/Kolkata", "overbooking_pct": o.overbooking},
+		http.StatusCreated, &hotel); err != nil {
 		return seeded{}, fmt.Errorf("create hotel: %w", err)
 	}
 	var rt struct{ ID int64 }
@@ -215,7 +220,6 @@ func warmUp(ctx context.Context, c *http.Client, o options) {
 type result struct {
 	i       int
 	status  int
-	replica string
 	outcome string // HELD, REPLAYED, or the error code
 	latency time.Duration
 }
@@ -251,7 +255,7 @@ func bookingRequest(ctx context.Context, o options, s seeded, i int) *http.Reque
 		panic(err) // the URL was already used to seed
 	}
 	req.Header.Set("Content-Type", "application/json")
-	// Distinct per request: with one key, A1 would make them one reservation
+	// Distinct per request: with one key, N2 would make them one reservation
 	// (correct, but not the demo).
 	req.Header.Set("X-User-ID", fmt.Sprintf("racer-%s-%d", s.run, i+1))
 	req.Header.Set("Idempotency-Key", fmt.Sprintf("racer-%s-%d", s.run, i+1))
@@ -267,7 +271,7 @@ func send(c *http.Client, req *http.Request, i int) result {
 		return r
 	}
 	defer func() { _ = resp.Body.Close() }()
-	r.status, r.replica = resp.StatusCode, resp.Header.Get("X-Served-By")
+	r.status = resp.StatusCode
 	switch resp.StatusCode {
 	case http.StatusCreated:
 		r.outcome = "HELD"
@@ -286,26 +290,13 @@ func send(c *http.Client, req *http.Request, i int) result {
 	return r
 }
 
-// report prints the table (every request up to 20, then a per-replica
-// summary) and returns how many requests held a room.
-func report(results []result, o options) int {
+// report prints the table (every request up to 20, then only the totals) and
+// returns how many requests held a room.
+func report(results []result, capacity int) int {
 	if len(results) <= 20 {
-		fmt.Printf("  %-8s %-9s %-7s %-14s %s\n", "REQUEST", "REPLICA", "STATUS", "RESULT", "LATENCY")
+		fmt.Printf("  %-8s %-7s %-14s %s\n", "REQUEST", "STATUS", "RESULT", "LATENCY")
 		for _, r := range results {
-			fmt.Printf("  #%-7d %-9s %-7d %-14s %s\n", r.i, orDash(r.replica), r.status, r.outcome, r.latency.Round(time.Millisecond))
-		}
-	} else {
-		byReplica := map[string]map[string]int{}
-		for _, r := range results {
-			rep := orDash(r.replica)
-			if byReplica[rep] == nil {
-				byReplica[rep] = map[string]int{}
-			}
-			byReplica[rep][r.outcome]++
-		}
-		fmt.Printf("  %-9s %s\n", "REPLICA", "RESULTS")
-		for _, rep := range sortedKeys(byReplica) {
-			fmt.Printf("  %-9s %s\n", rep, formatCounts(byReplica[rep]))
+			fmt.Printf("  #%-7d %-7d %-14s %s\n", r.i, r.status, r.outcome, r.latency.Round(time.Millisecond))
 		}
 	}
 
@@ -316,10 +307,13 @@ func report(results []result, o options) int {
 		lat = append(lat, r.latency)
 	}
 	slices.Sort(lat)
+	if len(results) > 20 {
+		fmt.Printf("  results: %s\n", formatCounts(counts))
+	}
 	fmt.Println("  " + strings.Repeat("─", 58))
-	fmt.Printf("  held: %d   sold_out: %d   slot_busy: %d   other: %d   (rooms: %d)\n",
+	fmt.Printf("  held: %d   sold_out: %d   slot_busy: %d   other: %d   (capacity: %d)\n",
 		counts["HELD"], counts["SOLD_OUT"], counts["SLOT_BUSY"],
-		len(results)-counts["HELD"]-counts["SOLD_OUT"]-counts["SLOT_BUSY"], o.inventory)
+		len(results)-counts["HELD"]-counts["SOLD_OUT"]-counts["SLOT_BUSY"], capacity)
 	fmt.Printf("  latency p50 %s   p99 %s\n", pct(lat, 50), pct(lat, 99))
 	return counts["HELD"]
 }
@@ -371,13 +365,6 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-func orDash(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
 }
 
 func randomHex(n int) string {

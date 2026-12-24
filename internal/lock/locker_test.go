@@ -9,9 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
-	promtest "github.com/prometheus/client_golang/prometheus/testutil"
-
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/clock"
 	"github.com/zeayush/hotel-reservation-go/internal/testutil/redistest"
@@ -19,21 +16,14 @@ import (
 
 func TestMain(m *testing.M) { redistest.Main(m) }
 
-// newLockerFunc builds a fresh, empty locker and its metrics.
-type newLockerFunc func(t *testing.T) (Locker, *Metrics)
+// newLockerFunc builds a fresh, empty locker.
+type newLockerFunc func(t *testing.T) Locker
 
-func newMemoryLocker(t *testing.T) (Locker, *Metrics) {
-	m := NewMetrics(prometheus.NewRegistry())
-	return NewMemory(clock.Real{}, m), m
-}
+func newMemoryLocker(*testing.T) Locker { return NewMemory(clock.Real{}) }
 
-func newRedisLocker(t *testing.T) (Locker, *Metrics) {
-	m := NewMetrics(prometheus.NewRegistry())
-	rdb := redistest.New(t)
-	return NewRedis(rdb, NewBreaker(clock.Real{}, 0, 0), clock.Real{}, m), m
-}
+func newRedisLocker(t *testing.T) Locker { return NewRedis(redistest.New(t), clock.Real{}) }
 
-// The PLAN.md §13 lock tests, run against both implementations, so Memory
+// The IMPLEMENTATION_PLAN.md §12 lock tests, run against both implementations, so Memory
 // can stand in for Redis in booking's unit tests.
 func TestMemoryLocker(t *testing.T) { runLockerSuite(t, newMemoryLocker) }
 
@@ -45,10 +35,25 @@ var (
 	d3 = d1.AddDays(2)
 )
 
+// taken reports whether any of keys is held: an immediate acquire fails with
+// ErrNotAcquired. A successful probe is released at once.
+func taken(t *testing.T, l Locker, keys []string) bool {
+	t.Helper()
+	probe, err := l.AcquireAll(t.Context(), keys, AcquireOptions{Wait: 0})
+	if err == nil {
+		_ = probe.Release(t.Context())
+		return false
+	}
+	if !errors.Is(err, ErrNotAcquired) {
+		t.Fatalf("probe: %v", err)
+	}
+	return true
+}
+
 func runLockerSuite(t *testing.T, newLocker newLockerFunc) {
 	t.Run("MutualExclusion", func(t *testing.T) {
 		t.Parallel()
-		l, _ := newLocker(t)
+		l := newLocker(t)
 		keys := Keys(42, []domain.Date{d1})
 		// Overlap is detected with atomics, not by racing on a plain int: the
 		// race detector can't see synchronisation that happens inside Redis,
@@ -89,12 +94,13 @@ func runLockerSuite(t *testing.T, newLocker newLockerFunc) {
 
 	t.Run("ContentionIsNotAcquired", func(t *testing.T) {
 		t.Parallel()
-		l, _ := newLocker(t)
+		l := newLocker(t)
 		keys := Keys(42, []domain.Date{d1})
 		a, err := l.AcquireAll(t.Context(), keys, AcquireOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer func() { _ = a.Release(t.Context()) }()
 		start := time.Now()
 		_, err = l.AcquireAll(t.Context(), keys, AcquireOptions{Wait: 50 * time.Millisecond})
 		if !errors.Is(err, ErrNotAcquired) {
@@ -103,14 +109,11 @@ func runLockerSuite(t *testing.T, newLocker newLockerFunc) {
 		if waited := time.Since(start); waited < 50*time.Millisecond {
 			t.Errorf("B gave up after %v, before its wait", waited)
 		}
-		if held, err := a.Held(t.Context()); err != nil || !held {
-			t.Errorf("A.Held = %v, %v after B's failed attempt", held, err)
-		}
 	})
 
 	t.Run("TTLExpiry", func(t *testing.T) {
 		t.Parallel()
-		l, m := newLocker(t)
+		l := newLocker(t)
 		keys := Keys(42, []domain.Date{d1})
 		a, err := l.AcquireAll(t.Context(), keys, AcquireOptions{TTL: 100 * time.Millisecond})
 		if err != nil {
@@ -123,94 +126,36 @@ func runLockerSuite(t *testing.T, newLocker newLockerFunc) {
 		}
 		defer func() { _ = b.Release(t.Context()) }()
 
-		if held, err := a.Held(t.Context()); err != nil || held {
-			t.Errorf("A.Held = %v, %v, want false", held, err)
-		}
 		if err := a.Release(t.Context()); !errors.Is(err, ErrLockLost) {
 			t.Errorf("A.Release = %v, want ErrLockLost", err)
 		}
-		// Held and Release both found out; the lease is counted once (A3).
-		if got := promtest.ToFloat64(m.lost); got != 1 {
-			t.Errorf("lock_lost_total = %v, want 1", got)
-		}
 		// A's release must not have freed B's key.
-		if held, err := b.Held(t.Context()); err != nil || !held {
-			t.Errorf("B.Held = %v, %v after A's release", held, err)
+		if !taken(t, l, keys) {
+			t.Error("A's late Release freed B's key")
 		}
 	})
 
 	t.Run("MultiKeyAllOrNothing", func(t *testing.T) {
 		t.Parallel()
-		l, _ := newLocker(t)
+		l := newLocker(t)
 		mid, err := l.AcquireAll(t.Context(), Keys(42, []domain.Date{d2}), AcquireOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer func() { _ = mid.Release(t.Context()) }()
 		_, err = l.AcquireAll(t.Context(), Keys(42, []domain.Date{d1, d2, d3}), AcquireOptions{Wait: 0})
 		if !errors.Is(err, ErrNotAcquired) {
 			t.Fatalf("acquire d1..d3 while d2 held: %v", err)
 		}
 		// d1 and d3 must be free: no partial hold was left behind.
-		outer, err := l.AcquireAll(t.Context(), Keys(42, []domain.Date{d1, d3}), AcquireOptions{Wait: 0})
-		if err != nil {
-			t.Fatalf("d1, d3 after the failed multi-key acquire: %v", err)
-		}
-		_ = outer.Release(t.Context())
-		_ = mid.Release(t.Context())
-	})
-
-	t.Run("Extend", func(t *testing.T) {
-		t.Parallel()
-		l, _ := newLocker(t)
-		keys := Keys(42, []domain.Date{d1, d2})
-		a, err := l.AcquireAll(t.Context(), keys, AcquireOptions{TTL: 200 * time.Millisecond})
-		if err != nil {
-			t.Fatal(err)
-		}
-		before := a.Deadline()
-		time.Sleep(100 * time.Millisecond)
-		if err := a.Extend(t.Context(), 300*time.Millisecond); err != nil {
-			t.Fatalf("owner Extend: %v", err)
-		}
-		if !a.Deadline().After(before) {
-			t.Error("Extend did not move the deadline")
-		}
-		time.Sleep(150 * time.Millisecond) // past the original TTL, inside the extended one
-		if held, err := a.Held(t.Context()); err != nil || !held {
-			t.Fatalf("Held after extend = %v, %v", held, err)
-		}
-		time.Sleep(250 * time.Millisecond) // past the extended TTL
-		if err := a.Extend(t.Context(), time.Second); !errors.Is(err, ErrLockLost) {
-			t.Errorf("Extend after expiry = %v, want ErrLockLost", err)
-		}
-	})
-
-	t.Run("HeldAfterTakeover", func(t *testing.T) {
-		t.Parallel()
-		l, _ := newLocker(t)
-		keys := Keys(42, []domain.Date{d1, d2})
-		a, err := l.AcquireAll(t.Context(), keys, AcquireOptions{TTL: 100 * time.Millisecond})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if held, err := a.Held(t.Context()); err != nil || !held {
-			t.Fatalf("Held while held = %v, %v", held, err)
-		}
-		time.Sleep(150 * time.Millisecond)
-		// Another owner takes one of the two keys.
-		b, err := l.AcquireAll(t.Context(), Keys(42, []domain.Date{d2}), AcquireOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = b.Release(t.Context()) }()
-		if held, err := a.Held(t.Context()); err != nil || held {
-			t.Errorf("Held after takeover = %v, %v, want false", held, err)
+		if taken(t, l, Keys(42, []domain.Date{d1, d3})) {
+			t.Error("the failed multi-key acquire left d1 or d3 held")
 		}
 	})
 
 	t.Run("ReleaseIsIdempotent", func(t *testing.T) {
 		t.Parallel()
-		l, m := newLocker(t)
+		l := newLocker(t)
 		keys := Keys(42, []domain.Date{d1})
 		a, err := l.AcquireAll(t.Context(), keys, AcquireOptions{})
 		if err != nil {
@@ -224,20 +169,18 @@ func runLockerSuite(t *testing.T, newLocker newLockerFunc) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer func() { _ = b.Release(t.Context()) }()
 		if err := a.Release(t.Context()); err != nil {
 			t.Errorf("second Release = %v, want the first's nil", err)
 		}
-		if held, _ := b.Held(t.Context()); !held {
+		if !taken(t, l, keys) {
 			t.Error("A's second Release freed B's key")
-		}
-		if got := promtest.ToFloat64(m.lost); got != 0 {
-			t.Errorf("lock_lost_total = %v, want 0", got)
 		}
 	})
 
 	t.Run("ReleaseDetachedIgnoresCancel", func(t *testing.T) {
 		t.Parallel()
-		l, _ := newLocker(t)
+		l := newLocker(t)
 		keys := Keys(42, []domain.Date{d1})
 		ctx, cancel := context.WithCancel(t.Context())
 		a, err := l.AcquireAll(ctx, keys, AcquireOptions{})
@@ -248,8 +191,8 @@ func runLockerSuite(t *testing.T, newLocker newLockerFunc) {
 		if err := ReleaseDetached(ctx, a); err != nil {
 			t.Fatalf("ReleaseDetached with a cancelled ctx: %v", err)
 		}
-		if _, err := l.AcquireAll(t.Context(), keys, AcquireOptions{Wait: 0}); err != nil {
-			t.Errorf("key still held after ReleaseDetached: %v", err)
+		if taken(t, l, keys) {
+			t.Error("key still held after ReleaseDetached")
 		}
 	})
 }

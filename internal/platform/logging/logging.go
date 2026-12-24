@@ -15,9 +15,7 @@ const (
 	KeyReservationID = "reservation_id"
 	KeyRoomTypeID    = "room_type_id"
 	KeyHotelID       = "hotel_id"
-	KeyStrategy      = "strategy"
 	KeyLockToken     = "lock_token"
-	KeyReplica       = "replica"
 	KeyError         = "err"
 )
 

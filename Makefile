@@ -14,35 +14,20 @@ endif
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-.PHONY: up
-up: ## Start the full stack: migrate, 3 API replicas, nginx on :8081
-	$(COMPOSE) up -d --build --wait
-
 .PHONY: up-deps
-up-deps: ## Start Postgres and Redis only (the API runs on the host: make run-api)
-	$(COMPOSE) up -d --wait postgres redis
+up-deps: ## Start Postgres and Redis (the API runs on the host: make run-api)
+	$(COMPOSE) up -d --wait
 
-API_REPLICAS := api-1 api-2 api-3
+.PHONY: up
+up: up-deps ## Alias of up-deps
 
 .PHONY: demo
-demo: ## Two guests, one room, three replicas: exactly one wins (needs make up)
+demo: ## Two guests, one room: exactly one wins (needs make up-deps and make run-api)
 	go run ./cmd/racer --n 2 --inventory 1
 
 .PHONY: demo-storm
-demo-storm: ## 500 guests, 10 rooms: exactly 10 win (needs make up)
+demo-storm: ## 500 guests, 10 rooms: exactly 10 win (needs make up-deps and make run-api)
 	go run ./cmd/racer --n 500 --inventory 10
-
-# Restarts the replicas with the naive strategy, races, then restores them
-# whatever the racer's result. The racer exits 1 when it finds the double
-# booking, so this target "fails" when the demo works.
-.PHONY: demo-naive
-demo-naive: ## No protection: 50 guests, 1 room -> double bookings (needs make up)
-	BOOKING_STRATEGY=naive ENABLE_DEV_ENDPOINTS=true $(COMPOSE) up -d --wait $(API_REPLICAS)
-	@status=0; go run ./cmd/racer --n 50 --inventory 1 || status=$$?; \
-	echo "→ restoring the replicas (BOOKING_STRATEGY=$${BOOKING_STRATEGY:-lock})"; \
-	$(COMPOSE) up -d --wait $(API_REPLICAS); \
-	if [ $$status -ne 0 ]; then echo "racer exit $$status: expected, the naive strategy double-books"; fi; \
-	exit $$status
 
 .PHONY: down
 down: ## Stop the stack (keeps volumes)

@@ -11,7 +11,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 )
 
-// Guest reservation routes (PLAN.md §11). All sit behind requireUser.
+// Guest reservation routes (§10). All sit behind requireUser.
 
 type guestDTO struct {
 	Name  string `json:"name"`
@@ -35,6 +35,7 @@ type paymentDTO struct {
 type reservationResponse struct {
 	ID            uuid.UUID   `json:"id"`
 	Status        string      `json:"status"`
+	HotelID       int64       `json:"hotel_id"`
 	RoomTypeID    int64       `json:"room_type_id"`
 	CheckIn       domain.Date `json:"check_in"`
 	CheckOut      domain.Date `json:"check_out"`
@@ -44,15 +45,20 @@ type reservationResponse struct {
 	Currency      string      `json:"currency"`
 	HoldExpiresAt time.Time   `json:"hold_expires_at,omitzero"`
 	Source        string      `json:"source"`
-	// Payment is absent until the PSP order exists (Day 4), and after a
-	// failed order creation until POST /payment succeeds.
-	Payment   *paymentDTO `json:"payment,omitempty"`
-	CreatedAt time.Time   `json:"created_at"`
+	// Payment is absent until the provider order exists (Day 5), and after a
+	// failed order creation until POST …/payment-order succeeds.
+	Payment      *paymentDTO `json:"payment,omitempty"`
+	PaidAt       time.Time   `json:"paid_at,omitzero"`
+	CanceledAt   time.Time   `json:"canceled_at,omitzero"`
+	CancelReason string      `json:"cancel_reason,omitempty"`
+	RefundPaise  int64       `json:"refund_paise,omitempty"`
+	RefundedAt   time.Time   `json:"refunded_at,omitzero"`
+	CreatedAt    time.Time   `json:"created_at"`
 }
 
 // createReservation: POST /v1/reservations with Idempotency-Key and X-User-ID.
 // 201 for a new hold; 200 + Idempotent-Replayed: true for a replay, with the
-// reservation's current state (A1's replay contract).
+// reservation's current state (N2).
 func (h *handlers) createReservation(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if key == "" {
@@ -122,19 +128,25 @@ func (h *handlers) listReservations(w http.ResponseWriter, r *http.Request) {
 
 func toReservationResponse(r domain.Reservation) reservationResponse {
 	out := reservationResponse{
-		ID:          r.ID,
-		Status:      string(r.Status),
-		RoomTypeID:  r.RoomTypeID,
-		CheckIn:     r.CheckIn,
-		CheckOut:    r.CheckOut,
-		Rooms:       r.Rooms,
-		Guest:       guestDTO{Name: r.Guest.Name, Email: r.Guest.Email, Phone: r.Guest.Phone},
-		AmountPaise: r.AmountPaise,
-		Currency:    r.Currency,
-		Source:      r.Source,
-		CreatedAt:   r.CreatedAt,
+		ID:           r.ID,
+		Status:       string(r.Status),
+		HotelID:      r.HotelID,
+		RoomTypeID:   r.RoomTypeID,
+		CheckIn:      r.CheckIn,
+		CheckOut:     r.CheckOut,
+		Rooms:        r.Rooms,
+		Guest:        guestDTO{Name: r.Guest.Name, Email: r.Guest.Email, Phone: r.Guest.Phone},
+		AmountPaise:  r.AmountPaise,
+		Currency:     r.Currency,
+		Source:       r.Source,
+		PaidAt:       r.PaidAt,
+		CanceledAt:   r.CanceledAt,
+		CancelReason: r.CancelReason,
+		RefundPaise:  r.RefundPaise,
+		RefundedAt:   r.RefundedAt,
+		CreatedAt:    r.CreatedAt,
 	}
-	if r.Status == domain.StatusPendingPayment {
+	if r.Status == domain.StatusPending {
 		out.HoldExpiresAt = r.HoldExpiresAt
 	}
 	if r.PaymentOrderID != "" {

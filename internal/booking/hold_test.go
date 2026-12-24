@@ -25,7 +25,8 @@ func TestHold_CreatesHoldAndReplays(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := res.Reservation
-	if res.Replayed || r.Status != domain.StatusPendingPayment || r.AmountPaise != 3*600_000 || r.Currency != "INR" {
+	if res.Replayed || r.Status != domain.StatusPending || r.AmountPaise != 3*600_000 || r.Currency != "INR" ||
+		r.HotelID != e.rt.HotelID {
 		t.Errorf("hold = %+v", res)
 	}
 	if d := time.Until(r.HoldExpiresAt); d < 9*time.Minute || d > 11*time.Minute {
@@ -55,9 +56,55 @@ func TestHold_CreatesHoldAndReplays(t *testing.T) {
 	}
 }
 
-// A1: inventory 1; two requests with one key start together. Both must get
-// the same reservation: one created, one replayed. Before A1 the duplicate
-// read reserved = 1 and answered SOLD_OUT for the guest's own room.
+// F7: the stay is priced night by night, and the price is fixed at hold time.
+func TestHold_PricesEachNight(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, 5)
+	ctx := t.Context()
+	// The middle night costs ₹9,000; the others the base ₹6,000.
+	if _, err := e.pg.SetRates(ctx, e.rt.ID, e.checkIn.AddDays(1), e.checkIn.AddDays(1), 900_000); err != nil {
+		t.Fatal(err)
+	}
+	req := e.request("u_1", "k1")
+	req.Rooms = 2
+	res, err := e.svc.Hold(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := int64(2 * (600_000 + 900_000 + 600_000)); res.Reservation.AmountPaise != want {
+		t.Errorf("amount = %d, want %d", res.Reservation.AmountPaise, want)
+	}
+
+	// A later rate change doesn't touch the reservation.
+	if _, err := e.pg.SetRates(ctx, e.rt.ID, e.checkIn, e.checkOut.AddDays(-1), 1); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.svc.Get(ctx, "u_1", res.Reservation.ID)
+	if err != nil || got.AmountPaise != res.Reservation.AmountPaise {
+		t.Errorf("after a rate change: %d, %v", got.AmountPaise, err)
+	}
+}
+
+// F6: 10 rooms at 10% take 11 holds, and the 12th is SOLD_OUT.
+func TestHold_Overbooking(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, 10, withOverbooking(10))
+	ctx := t.Context()
+	for i := range 11 {
+		if _, err := e.svc.Hold(ctx, e.request(fmt.Sprintf("u_%d", i), "k")); err != nil {
+			t.Fatalf("hold %d: %v", i+1, err)
+		}
+	}
+	if _, err := e.svc.Hold(ctx, e.request("u_late", "k")); !errors.Is(err, domain.ErrSoldOut) {
+		t.Errorf("12th hold: %v, want ErrSoldOut", err)
+	}
+	wantReserved(t, e, 11, 11, 11)
+	e.wantNoViolations(t)
+}
+
+// N2: inventory 1; requests with one key start together. All must get the
+// same reservation: one created, the rest replayed. A duplicate that ran the
+// inventory check would answer SOLD_OUT for the guest's own room.
 func TestHold_DuplicateKeyWaitsForOriginal(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"lock", "optimistic"} {
@@ -167,8 +214,17 @@ func TestHold_SoldOutAndNotBookable(t *testing.T) {
 	if c := e.reservationCount(t); c != 0 {
 		t.Errorf("%d reservation rows after failed holds, want 0 (the insert rolls back)", c)
 	}
-	if got := e.metric(t, "booking_holds_total", "outcome", outcomeSoldOut); got != 1 {
-		t.Errorf("holds_total{sold_out} = %v", got)
+}
+
+// F8: a deleted room type can't be held.
+func TestHold_DeletedRoomTypeIsNotFound(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, 1)
+	if err := e.pg.DeleteRoomType(t.Context(), e.rt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Hold(t.Context(), e.request("u_1", "k")); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("hold on a deleted room type: %v, want ErrNotFound", err)
 	}
 }
 
@@ -203,12 +259,12 @@ func TestHold_LastRoom(t *testing.T) {
 	wantReserved(t, e, 1, 1, 1)
 }
 
-// A3: another writer bumps a version between our read and our update while
-// our lease is still held. That is a version conflict, not a lost lock.
-func TestHold_VersionConflictWithLeaseHeld(t *testing.T) {
+// Another writer that doesn't take the slot locks (an admin resize, a
+// release) bumps a version between our read and our update. The version
+// check refuses the stale write, and the optimistic retry books.
+func TestHold_VersionConflictUnderTheLock(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, 2, withAfterRead(func(e *env) {
-		// An admin PATCH, say: it doesn't take the slot locks.
 		if _, err := e.pool.Exec(context.Background(),
 			`UPDATE room_inventory SET version = version + 1 WHERE room_type_id = $1 AND stay_date = $2`,
 			e.rt.ID, e.checkIn.AddDays(1).Time()); err != nil {
@@ -220,33 +276,8 @@ func TestHold_VersionConflictWithLeaseHeld(t *testing.T) {
 		t.Fatalf("hold = %+v, %v; want it to succeed on the optimistic retry", res, err)
 	}
 	wantReserved(t, e, 1, 1, 1)
-	if got := e.metric(t, "version_conflicts_total", "path", pathLock); got != 1 {
-		t.Errorf("version_conflicts_total{path=lock} = %v, want 1", got)
-	}
-	if got := e.metric(t, "lock_lost_total", "", ""); got != 0 {
-		t.Errorf("lock_lost_total = %v, want 0: the lease was held throughout", got)
-	}
-}
-
-// A3, the other branch: the lease was lost mid-transaction and another holder
-// wrote. lock_lost_total counts it, once.
-func TestHold_VersionConflictAfterLeaseLost(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t, 2, withAfterRead(func(e *env) {
-		e.locker.Expire() // every TTL passes at once
-		if _, err := e.pool.Exec(context.Background(),
-			`UPDATE room_inventory SET version = version + 1 WHERE room_type_id = $1`, e.rt.ID); err != nil {
-			panic(err)
-		}
-	}))
-	if _, err := e.svc.Hold(t.Context(), e.request("u_1", "k")); err != nil {
-		t.Fatalf("hold: %v; want it to succeed on the optimistic retry", err)
-	}
-	if got := e.metric(t, "lock_lost_total", "", ""); got != 1 {
-		t.Errorf("lock_lost_total = %v, want 1 (Held and Release both saw it)", got)
-	}
-	if got := e.metric(t, "version_conflicts_total", "path", pathLock); got != 0 {
-		t.Errorf("version_conflicts_total{path=lock} = %v, want 0", got)
+	if c := e.reservationCount(t); c != 1 {
+		t.Errorf("%d reservation rows, want 1 (the first attempt rolled back)", c)
 	}
 }
 
@@ -258,30 +289,6 @@ func TestHold_FallsBackWhenLockUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantReserved(t, e, 1, 1, 1)
-	if got := e.metric(t, "booking_fallback_total", "", ""); got != 1 {
-		t.Errorf("booking_fallback_total = %v, want 1", got)
-	}
-}
-
-// A2, guard on: a holder that stalls between read and write past its lease
-// deadline minus 1s fails on its next statement and writes nothing.
-func TestHold_TxGuardStopsStaleHolder(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t, 1,
-		withConfig(func(c *Config) { c.LockTTL = 1200 * time.Millisecond }), // guard deadline: +200ms
-		withAfterRead(func(*env) { time.Sleep(400 * time.Millisecond) }),   // a "GC pause": ignores ctx
-	)
-	_, err := e.svc.Hold(t.Context(), e.request("u_1", "k"))
-	if !errors.Is(err, domain.ErrSlotBusy) {
-		t.Fatalf("stale holder: %v, want ErrSlotBusy from the guard", err)
-	}
-	wantReserved(t, e, 0, 0, 0)
-	if c := e.reservationCount(t); c != 0 {
-		t.Errorf("%d reservation rows, want 0", c)
-	}
-	if got := e.metric(t, "lock_tx_deadline_total", "", ""); got != 1 {
-		t.Errorf("lock_tx_deadline_total = %v, want 1", got)
-	}
 }
 
 func TestHold_WaitlistHoldRefusedUntilMarkOffered(t *testing.T) {
@@ -292,7 +299,7 @@ func TestHold_WaitlistHoldRefusedUntilMarkOffered(t *testing.T) {
 	r.WaitlistEntryID = e.svc.ids.New()
 	r.IdempotencyKey = WaitlistKey(r.WaitlistEntryID)
 	if _, err := e.svc.Hold(t.Context(), r); err == nil {
-		t.Error("waitlist hold accepted before MarkOffered exists (A9)")
+		t.Error("waitlist hold accepted before MarkOffered exists (N6)")
 	}
 	if c := e.reservationCount(t); c != 0 {
 		t.Errorf("%d reservation rows, want 0", c)

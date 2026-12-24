@@ -49,9 +49,9 @@ var resID = uuid.MustParse("0193f5a0-0000-7000-8000-000000000001")
 
 func heldReservation(req booking.HoldRequest) domain.Reservation {
 	return domain.Reservation{
-		ID: resID, RoomTypeID: req.RoomTypeID, CheckIn: req.CheckIn, CheckOut: req.CheckOut,
+		ID: resID, HotelID: 7, RoomTypeID: req.RoomTypeID, CheckIn: req.CheckIn, CheckOut: req.CheckOut,
 		Rooms: req.Rooms, GuestID: req.GuestID, Guest: req.Guest,
-		Status: domain.StatusPendingPayment, AmountPaise: 1_200_000, Currency: "INR",
+		Status: domain.StatusPending, AmountPaise: 1_200_000, Currency: "INR",
 		HoldExpiresAt: time.Date(2026, 12, 24, 10, 10, 0, 0, time.UTC), Source: domain.SourceDirect,
 	}
 }
@@ -87,7 +87,8 @@ func TestCreateReservation(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.ID != resID || body.Status != "PENDING_PAYMENT" || body.HoldExpiresAt.IsZero() || body.Payment != nil {
+	if body.ID != resID || body.Status != "PENDING" || body.HoldExpiresAt.IsZero() || body.Payment != nil ||
+		body.HotelID != 7 || !body.PaidAt.IsZero() || body.CancelReason != "" {
 		t.Errorf("body = %s", rec.Body.String())
 	}
 }

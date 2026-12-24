@@ -6,27 +6,29 @@ import (
 	"github.com/google/uuid"
 )
 
-// ReservationStatus is a reservation's state (PLAN.md §1):
+// ReservationStatus is a reservation's state. These are the book's statuses
+// (System Design Interview Vol 2, ch. 7):
 //
-//	PENDING_PAYMENT ──pay──► CONFIRMED ──cancel──► CANCELLED
-//	       │  └──cancel──► CANCELLED
-//	       └── hold expires ──► EXPIRED ──late payment──► CONFIRMED (if re-reserved)
+//	PENDING ──paid──► PAID ──cancel──► REFUNDED (or CANCELED when nothing is refunded)
+//	   │  └──payment failed──► REJECTED
+//	   └──cancel, or unpaid past its hold──► CANCELED
 type ReservationStatus string
 
 // Reservation statuses. The values match the Postgres enum.
 const (
-	StatusPendingPayment ReservationStatus = "PENDING_PAYMENT"
-	StatusConfirmed      ReservationStatus = "CONFIRMED"
-	StatusCancelled      ReservationStatus = "CANCELLED"
-	StatusExpired        ReservationStatus = "EXPIRED"
+	StatusPending  ReservationStatus = "PENDING"
+	StatusPaid     ReservationStatus = "PAID"
+	StatusRejected ReservationStatus = "REJECTED"
+	StatusCanceled ReservationStatus = "CANCELED"
+	StatusRefunded ReservationStatus = "REFUNDED"
 )
 
 // HoldsInventory reports whether a reservation in s counts against inventory.
 func (s ReservationStatus) HoldsInventory() bool {
 	switch s {
-	case StatusPendingPayment, StatusConfirmed:
+	case StatusPending, StatusPaid:
 		return true
-	case StatusCancelled, StatusExpired:
+	case StatusRejected, StatusCanceled, StatusRefunded:
 		return false
 	}
 	return false
@@ -35,7 +37,7 @@ func (s ReservationStatus) HoldsInventory() bool {
 // Valid reports whether s is a known status.
 func (s ReservationStatus) Valid() bool {
 	switch s {
-	case StatusPendingPayment, StatusConfirmed, StatusCancelled, StatusExpired:
+	case StatusPending, StatusPaid, StatusRejected, StatusCanceled, StatusRefunded:
 		return true
 	}
 	return false
@@ -47,6 +49,14 @@ const (
 	SourceWaitlist = "waitlist"
 )
 
+// Cancel reasons. The values match the cancel_reason CHECK constraint.
+const (
+	CancelGuest          = "guest"
+	CancelStaff          = "staff"
+	CancelPaymentTimeout = "payment_timeout"
+	CancelPaymentFailed  = "payment_failed"
+)
+
 // Guest is who the reservation is for. Email and phone are optional.
 type Guest struct {
 	Name  string
@@ -54,10 +64,11 @@ type Guest struct {
 	Phone string
 }
 
-// Reservation is a hold or a booking of Rooms rooms of one room type for the
-// nights [CheckIn, CheckOut).
+// Reservation is Rooms rooms of one room type for the nights [CheckIn,
+// CheckOut).
 type Reservation struct {
 	ID              uuid.UUID
+	HotelID         int64
 	RoomTypeID      int64
 	CheckIn         Date
 	CheckOut        Date
@@ -67,17 +78,20 @@ type Reservation struct {
 	Status          ReservationStatus
 	AmountPaise     int64
 	Currency        string
-	HoldExpiresAt   time.Time // zero unless the reservation was ever a hold
+	HoldExpiresAt   time.Time // zero unless the reservation was ever PENDING
 	PaymentProvider string
 	PaymentOrderID  string
 	PaymentID       string
+	PaidAt          time.Time
+	CanceledAt      time.Time
+	CancelReason    string
+	RefundPaise     int64 // what the policy granted; 0 if none
+	RefundID        string
+	RefundedAt      time.Time
 	IdempotencyKey  string
 	RequestHash     []byte
 	Source          string    // SourceDirect | SourceWaitlist
 	WaitlistEntryID uuid.UUID // uuid.Nil unless Source is waitlist
-	Version         int64
-	ConfirmedAt     time.Time
-	CancelledAt     time.Time
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }

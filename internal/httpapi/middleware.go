@@ -11,13 +11,12 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/zeayush/hotel-reservation-go/internal/booking"
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/ids"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/logging"
 )
 
-// maxBodyBytes caps every request body (PLAN.md's bodies are small).
+// maxBodyBytes caps every request body (the API's bodies are small).
 const maxBodyBytes = 64 << 10
 
 type middleware func(http.Handler) http.Handler
@@ -59,7 +58,7 @@ func requestIDFrom(ctx context.Context) string {
 }
 
 // route records the matched pattern ("GET /v1/hotels/{id}/availability") for
-// logs and metrics, and caps the body.
+// the access log, and caps the body.
 func route(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if info := infoFrom(r.Context()); info != nil {
@@ -70,14 +69,13 @@ func route(h http.Handler) http.Handler {
 	})
 }
 
-// A caller-supplied request ID (nginx sets one) is reused only if it is short
+// A caller-supplied request ID (a proxy may set one) is reused only if it is short
 // and plain, so nothing odd reaches logs or response headers.
 var requestIDRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
-// observe is the outermost layer: it assigns the request ID, names the replica
-// (X-Served-By, for the racer's table), and after the request writes one
-// access-log line and records the metrics.
-func observe(log *slog.Logger, m *metrics, gen ids.Gen, replica string) middleware {
+// observe is the outermost layer: it assigns the request ID and, after the
+// request, writes one access-log line.
+func observe(log *slog.Logger, gen ids.Gen) middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
@@ -86,7 +84,6 @@ func observe(log *slog.Logger, m *metrics, gen ids.Gen, replica string) middlewa
 				id = gen.New().String()
 			}
 			w.Header().Set("X-Request-ID", id)
-			w.Header().Set("X-Served-By", replica)
 
 			info := &routeInfo{requestID: id}
 			sw := &statusWriter{ResponseWriter: w}
@@ -98,7 +95,6 @@ func observe(log *slog.Logger, m *metrics, gen ids.Gen, replica string) middlewa
 			if pattern == "" {
 				pattern = "unmatched"
 			}
-			m.observeRequest(pattern, status, elapsed)
 			log.LogAttrs(r.Context(), levelFor(status), "request",
 				slog.String("method", r.Method),
 				slog.String("route", pattern),
@@ -117,10 +113,10 @@ func levelFor(status int) slog.Level {
 	return slog.LevelInfo
 }
 
-// recoverPanics turns a handler panic into a logged error, a metric and a 500,
-// never a crashed process. http.ErrAbortHandler is re-raised: it is how a
+// recoverPanics turns a handler panic into a logged error and a 500, never a
+// crashed process. http.ErrAbortHandler is re-raised: it is how a
 // handler deliberately aborts a response.
-func recoverPanics(log *slog.Logger, m *metrics, ew *errorWriter) middleware {
+func recoverPanics(log *slog.Logger, ew *errorWriter) middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
@@ -131,7 +127,6 @@ func recoverPanics(log *slog.Logger, m *metrics, ew *errorWriter) middleware {
 				if err, ok := rec.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 					panic(rec)
 				}
-				m.panics.Inc()
 				log.Error("panic in handler",
 					slog.String(logging.KeyRequestID, requestIDFrom(r.Context())),
 					slog.String("panic", fmt.Sprint(rec)),
@@ -147,7 +142,7 @@ func recoverPanics(log *slog.Logger, m *metrics, ew *errorWriter) middleware {
 	}
 }
 
-// timeout gives the request context a deadline. Not http.TimeoutHandler (A15),
+// timeout gives the request context a deadline. Not http.TimeoutHandler (N10),
 // which buffers the whole response and hides the handler's own errors: the
 // store honours the context, and a deadline surfaces as 503.
 func timeout(d time.Duration) middleware {
@@ -161,7 +156,7 @@ func timeout(d time.Duration) middleware {
 }
 
 // requireAdmin admits a request only with the configured X-Admin-Key, compared
-// in constant time. It's a stub for real operator auth (PLAN.md §11).
+// in constant time. It's a stub for real operator auth (§10).
 func requireAdmin(key string, ew *errorWriter) middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -181,7 +176,7 @@ const userKey ctxKey = 1
 // real auth layer's subject would be.
 var userIDRe = regexp.MustCompile(`^[\x21-\x7E]{1,128}$`)
 
-// requireUser is the guest-auth stub (PLAN.md §11): it trusts X-User-ID and
+// requireUser is the guest-auth stub (§10): it trusts X-User-ID and
 // puts it in the context. A real deployment replaces this with token checks;
 // the handlers only ever read userFrom.
 func requireUser(ew *errorWriter) middleware {
@@ -205,31 +200,6 @@ func requireUser(ew *errorWriter) middleware {
 func userFrom(ctx context.Context) string {
 	id, _ := ctx.Value(userKey).(string)
 	return id
-}
-
-// chaos puts the X-Chaos-Pause header (a Go duration, e.g. "6s") into the
-// context for booking's A2 hook. With dev endpoints off, the header is
-// ignored, not rejected: production must behave the same whatever a client
-// sends.
-func chaos(enabled bool, ew *errorWriter) middleware {
-	return func(next http.Handler) http.Handler {
-		if !enabled {
-			return next
-		}
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			v := r.Header.Get("X-Chaos-Pause")
-			if v == "" {
-				next.ServeHTTP(w, r)
-				return
-			}
-			d, err := time.ParseDuration(v)
-			if err != nil || d < 0 || d > booking.MaxChaosPause {
-				ew.write(w, r, domain.Invalid("X-Chaos-Pause", "want a duration up to %s, e.g. 6s", booking.MaxChaosPause))
-				return
-			}
-			next.ServeHTTP(w, r.WithContext(booking.WithChaosPause(r.Context(), d)))
-		})
-	}
 }
 
 // statusWriter records the status code. Unwrap lets http.ResponseController

@@ -4,12 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
@@ -25,7 +24,7 @@ import (
 func TestMain(m *testing.M) { testutil.Main(m, pgtest.Start, redistest.Start) }
 
 // invariantPath is read from disk, so the tests and the demo judge with one
-// query (IMPLEMENTATION_PLAN.md, concurrency_test.go entry).
+// query (§4, F26).
 const invariantPath = "../../scripts/invariant_check.sql"
 
 // pgStore adapts *postgres.Store to Store, as cmd/api does.
@@ -36,12 +35,14 @@ func (s pgStore) WithTx(ctx context.Context, fn func(Tx) error) error {
 }
 
 // hookStore runs afterRead once, after the first ReadSlots: the gap between
-// the inventory read and the conditional update, where another writer (A3) or
-// a pause (A2) gets in.
+// the inventory read and the conditional update, where another writer or an
+// expired lock gets in. It is the test hook §12 names; production has none.
+// A flag, not a sync.Once: the hook may itself place a hold, whose own
+// ReadSlots must not wait for the hook to finish.
 type hookStore struct {
 	pgStore
 	afterRead func()
-	once      sync.Once
+	fired     atomic.Bool
 }
 
 func (s *hookStore) WithTx(ctx context.Context, fn func(Tx) error) error {
@@ -55,8 +56,8 @@ type hookTx struct {
 
 func (t *hookTx) ReadSlots(ctx context.Context, rt int64, from, to domain.Date) ([]domain.Slot, error) {
 	slots, err := t.Tx.ReadSlots(ctx, rt, from, to)
-	if err == nil && t.s.afterRead != nil {
-		t.s.once.Do(t.s.afterRead)
+	if err == nil && t.s.afterRead != nil && t.s.fired.CompareAndSwap(false, true) {
+		t.s.afterRead()
 	}
 	return slots, err
 }
@@ -67,14 +68,15 @@ type lockerKind int
 const (
 	memoryLocker    lockerKind = iota // in-process; tests can expire or disable it
 	redisLocker                       // real Redis (testcontainers)
-	deadRedisLocker                   // nothing listening: every call fails, the breaker opens
+	deadRedisLocker                   // nothing listening: every call is ErrUnavailable
 )
 
 type envConfig struct {
-	nights    int
-	locker    lockerKind
-	edits     []func(*Config)
-	afterRead func(*env)
+	nights      int
+	overbooking int
+	locker      lockerKind
+	edits       []func(*Config)
+	afterRead   func(*env)
 }
 
 type envOption func(*envConfig)
@@ -89,21 +91,24 @@ func withAfterRead(fn func(e *env)) envOption {
 
 func withNights(n int) envOption { return func(c *envConfig) { c.nights = n } }
 
+func withOverbooking(pct int) envOption { return func(c *envConfig) { c.overbooking = pct } }
+
 func withLocker(k lockerKind) envOption { return func(c *envConfig) { c.locker = k } }
 
 type env struct {
 	svc      *Service
 	pg       *postgres.Store
 	pool     *pgxpool.Pool
-	locker   *lock.Memory // nil unless memoryLocker
-	reg      *prometheus.Registry
+	locker   *lock.Memory  // nil unless memoryLocker
+	rdb      *redis.Client // nil unless redisLocker
 	rt       domain.RoomType
 	checkIn  domain.Date
 	checkOut domain.Date
 }
 
-// newEnv creates a hotel in Kolkata, a room type at ₹6,000 a night, and
-// `inventory` rooms on each of 3 nights (withNights) starting 30 days from now.
+// newEnv creates a hotel in Kolkata with no overbooking (withOverbooking), a
+// room type at ₹6,000 a night, and `inventory` rooms on each of 3 nights
+// (withNights) starting 30 days from now.
 func newEnv(t *testing.T, inventory int, opts ...envOption) *env {
 	t.Helper()
 	c := envConfig{nights: 3}
@@ -114,7 +119,9 @@ func newEnv(t *testing.T, inventory int, opts ...envOption) *env {
 	pool := pgtest.New(t)
 	pg := postgres.New(pool)
 	ctx := t.Context()
-	h, err := pg.CreateHotel(ctx, domain.Hotel{Name: "Demo Inn", Timezone: "Asia/Kolkata", CheckinTime: domain.TimeOfDay{Hour: 14}})
+	h, err := pg.CreateHotel(ctx, domain.Hotel{
+		Name: "Demo Inn", Timezone: "Asia/Kolkata", CheckinTime: domain.TimeOfDay{Hour: 14}, OverbookingPct: c.overbooking,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,20 +138,19 @@ func newEnv(t *testing.T, inventory int, opts ...envOption) *env {
 		t.Fatal(err)
 	}
 
-	reg := prometheus.NewRegistry()
-	e := &env{pg: pg, pool: pool, reg: reg, rt: rt, checkIn: checkIn, checkOut: checkIn.AddDays(c.nights)}
+	e := &env{pg: pg, pool: pool, rt: rt, checkIn: checkIn, checkOut: checkIn.AddDays(c.nights)}
 
-	lockMetrics := lock.NewMetrics(reg)
 	var locker lock.Locker
 	switch c.locker {
 	case redisLocker:
-		locker = lock.NewRedis(redistest.New(t), lock.NewBreaker(clock.Real{}, 0, 0), clock.Real{}, lockMetrics)
+		e.rdb = redistest.New(t)
+		locker = lock.NewRedis(e.rdb, clock.Real{})
 	case deadRedisLocker:
 		dead := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", DialTimeout: 100 * time.Millisecond, MaxRetries: -1})
 		t.Cleanup(func() { _ = dead.Close() })
-		locker = lock.NewRedis(dead, lock.NewBreaker(clock.Real{}, 0, 0), clock.Real{}, lockMetrics)
+		locker = lock.NewRedis(dead, clock.Real{})
 	case memoryLocker:
-		e.locker = lock.NewMemory(clock.Real{}, lockMetrics)
+		e.locker = lock.NewMemory(clock.Real{})
 		locker = e.locker
 	}
 
@@ -156,8 +162,21 @@ func newEnv(t *testing.T, inventory int, opts ...envOption) *env {
 	if c.afterRead != nil {
 		store = &hookStore{pgStore: pgStore{pg}, afterRead: func() { c.afterRead(e) }}
 	}
-	e.svc = New(Deps{Store: store, Locker: locker, Config: cfg, Metrics: NewMetrics(reg)})
+	e.svc = New(Deps{Store: store, Locker: locker, Config: cfg})
 	return e
+}
+
+// expireLocks drops every slot lock, as if every TTL had passed at once.
+func (e *env) expireLocks(t *testing.T) {
+	t.Helper()
+	switch {
+	case e.locker != nil:
+		e.locker.Expire()
+	case e.rdb != nil:
+		if err := e.rdb.FlushDB(context.Background()).Err(); err != nil {
+			t.Error(err)
+		}
+	}
 }
 
 func (e *env) request(guest, key string) HoldRequest {
@@ -209,40 +228,6 @@ func (e *env) wantNoViolations(t *testing.T) {
 	for _, v := range e.violations(t) {
 		t.Errorf("invariant violated: %s", v)
 	}
-}
-
-// metric sums a counter family, filtered by one label if label != "".
-func (e *env) metric(t *testing.T, name, label, value string) float64 {
-	t.Helper()
-	fams, err := e.reg.Gather()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sum float64
-	for _, f := range fams {
-		if f.GetName() != name {
-			continue
-		}
-		for _, m := range f.GetMetric() {
-			if label != "" && !hasLabel(m.GetLabel(), label, value) {
-				continue
-			}
-			sum += m.GetCounter().GetValue()
-		}
-	}
-	return sum
-}
-
-func hasLabel[L interface {
-	GetName() string
-	GetValue() string
-}](labels []L, name, value string) bool {
-	for _, lp := range labels {
-		if lp.GetName() == name && lp.GetValue() == value {
-			return true
-		}
-	}
-	return false
 }
 
 func wantReserved(t *testing.T, e *env, want ...int) {

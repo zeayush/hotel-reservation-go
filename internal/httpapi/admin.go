@@ -1,81 +1,38 @@
 package httpapi
 
 import (
-	"bytes"
-	"encoding/json"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
-	"github.com/zeayush/hotel-reservation-go/internal/inventory"
 )
 
-// Admin routes (PLAN.md §11). All sit behind requireAdmin.
+// Admin routes for rates (F7) and slots (F4). All sit behind requireAdmin.
+// Ranges are inclusive: {from, to} covers every night from from to to.
 
-type createHotelRequest struct {
-	Name        string            `json:"name"`
-	Timezone    string            `json:"timezone"`
-	CheckinTime *domain.TimeOfDay `json:"checkin_time"`
+type setRatesRequest struct {
+	From       domain.Date `json:"from"`
+	To         domain.Date `json:"to"`
+	PricePaise *int64      `json:"price_paise"`
 }
 
-type hotelResponse struct {
-	ID          int64            `json:"id"`
-	Name        string           `json:"name"`
-	Timezone    string           `json:"timezone"`
-	CheckinTime domain.TimeOfDay `json:"checkin_time"`
-	CreatedAt   time.Time        `json:"created_at"`
+type setRatesResponse struct {
+	RoomTypeID int64       `json:"room_type_id"`
+	From       domain.Date `json:"from"`
+	To         domain.Date `json:"to"`
+	PricePaise int64       `json:"price_paise"`
+	Written    int64       `json:"written"`
 }
 
-// createHotel: POST /v1/hotels {name, timezone?, checkin_time?} → 201.
-func (h *handlers) createHotel(w http.ResponseWriter, r *http.Request) {
-	var req createHotelRequest
-	if err := decodeStrict(r, &req); err != nil {
-		h.errs.write(w, r, err)
-		return
-	}
-	hotel, err := h.inv.CreateHotel(r.Context(), inventory.NewHotel{
-		Name:        req.Name,
-		Timezone:    req.Timezone,
-		CheckinTime: req.CheckinTime,
-	})
+// setRates: PUT /v1/room-types/{roomTypeID}/rates {from, to, price_paise} →
+// 200. Existing reservations keep the price they were quoted.
+func (h *handlers) setRates(w http.ResponseWriter, r *http.Request) {
+	rtID, err := pathID(r, "roomTypeID")
 	if err != nil {
 		h.errs.write(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, hotelResponse{
-		ID:          hotel.ID,
-		Name:        hotel.Name,
-		Timezone:    hotel.Timezone,
-		CheckinTime: hotel.CheckinTime,
-		CreatedAt:   hotel.CreatedAt,
-	})
-}
-
-type createRoomTypeRequest struct {
-	Name         string          `json:"name"`
-	PricePaise   *int64          `json:"price_paise"`
-	RefundPolicy json.RawMessage `json:"refund_policy"`
-}
-
-type roomTypeResponse struct {
-	ID           int64           `json:"id"`
-	HotelID      int64           `json:"hotel_id"`
-	Name         string          `json:"name"`
-	PricePaise   int64           `json:"price_paise"`
-	RefundPolicy json.RawMessage `json:"refund_policy"`
-	CreatedAt    time.Time       `json:"created_at"`
-}
-
-// createRoomType: POST /v1/hotels/{hotelID}/room-types
-// {name, price_paise, refund_policy?} → 201. An unknown hotel is 404.
-func (h *handlers) createRoomType(w http.ResponseWriter, r *http.Request) {
-	hotelID, err := pathID(r, "hotelID")
-	if err != nil {
-		h.errs.write(w, r, err)
-		return
-	}
-	var req createRoomTypeRequest
+	var req setRatesRequest
 	if err := decodeStrict(r, &req); err != nil {
 		h.errs.write(w, r, err)
 		return
@@ -84,27 +41,55 @@ func (h *handlers) createRoomType(w http.ResponseWriter, r *http.Request) {
 		h.errs.write(w, r, domain.Invalid("price_paise", "is required"))
 		return
 	}
-	policy := req.RefundPolicy
-	if bytes.Equal(bytes.TrimSpace(policy), []byte("null")) {
-		policy = nil // an explicit null takes the default, like an absent field
-	}
-	rt, err := h.inv.CreateRoomType(r.Context(), inventory.NewRoomType{
-		HotelID:      hotelID,
-		Name:         req.Name,
-		PricePaise:   *req.PricePaise,
-		RefundPolicy: policy,
-	})
+	n, err := h.rates.SetRates(r.Context(), rtID, req.From, req.To, *req.PricePaise)
 	if err != nil {
 		h.errs.write(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, roomTypeResponse{
-		ID:           rt.ID,
-		HotelID:      rt.HotelID,
-		Name:         rt.Name,
-		PricePaise:   rt.PricePaise,
-		RefundPolicy: rt.RefundPolicy,
-		CreatedAt:    rt.CreatedAt,
+	writeJSON(w, http.StatusOK, setRatesResponse{
+		RoomTypeID: rtID, From: req.From, To: req.To, PricePaise: *req.PricePaise, Written: n,
+	})
+}
+
+type rateDTO struct {
+	Date       domain.Date `json:"date"`
+	PricePaise int64       `json:"price_paise"`
+}
+
+type ratesResponse struct {
+	RoomTypeID int64     `json:"room_type_id"`
+	Rates      []rateDTO `json:"rates"`
+}
+
+// getRates: GET /v1/room-types/{roomTypeID}/rates?from=&to= → the price of
+// each night: its own rate, or the base price.
+func (h *handlers) getRates(w http.ResponseWriter, r *http.Request) {
+	rtID, err := pathID(r, "roomTypeID")
+	if err != nil {
+		h.errs.write(w, r, err)
+		return
+	}
+	q := r.URL.Query()
+	from, err := queryDate(q.Get("from"), "from")
+	if err != nil {
+		h.errs.write(w, r, err)
+		return
+	}
+	to, err := queryDate(q.Get("to"), "to")
+	if err != nil {
+		h.errs.write(w, r, err)
+		return
+	}
+	rates, err := h.rates.Rates(r.Context(), rtID, from, to)
+	if err != nil {
+		h.errs.write(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ratesResponse{
+		RoomTypeID: rtID,
+		Rates: mapSlice(rates, func(rt domain.Rate) rateDTO {
+			return rateDTO{Date: rt.Date, PricePaise: rt.PricePaise}
+		}),
 	})
 }
 
@@ -124,9 +109,9 @@ type createSlotsResponse struct {
 }
 
 // createSlots: POST /v1/room-types/{roomTypeID}/slots
-// {from, to, total_inventory} → 200. from and to are inclusive. Nights where
-// more rooms are already reserved than total_inventory are left unchanged and
-// listed in "skipped". An unknown room type is 404.
+// {from, to, total_inventory} → 200. Each slot takes the hotel's overbooking.
+// Nights where more rooms are already reserved than the new capacity allows
+// are left unchanged and listed in "skipped". An unknown room type is 404.
 func (h *handlers) createSlots(w http.ResponseWriter, r *http.Request) {
 	rtID, err := pathID(r, "roomTypeID")
 	if err != nil {
@@ -173,8 +158,8 @@ type patchSlotResponse struct {
 }
 
 // patchSlot: PATCH /v1/room-types/{roomTypeID}/slots/{date} {total_inventory}
-// → 200. 404 if the slot doesn't exist; 409 BELOW_RESERVED if the new total is
-// below the rooms already reserved.
+// → 200. 404 if the slot doesn't exist; 409 BELOW_RESERVED if the new
+// capacity is below the rooms already reserved.
 func (h *handlers) patchSlot(w http.ResponseWriter, r *http.Request) {
 	rtID, err := pathID(r, "roomTypeID")
 	if err != nil {
@@ -216,3 +201,5 @@ func pathID(r *http.Request, name string) (int64, error) {
 	}
 	return id, nil
 }
+
+func itoa(id int64) string { return strconv.FormatInt(id, 10) }

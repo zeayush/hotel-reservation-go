@@ -1,8 +1,8 @@
 // Package config reads the process environment once, at start-up, into typed and
 // validated structs. No other package reads environment variables.
 //
-// Each section is added on the day the code that reads it is built
-// (IMPLEMENTATION_PLAN.md, config entry).
+// The variables are IMPLEMENTATION_PLAN.md §11's. Each is added on the day
+// the code that reads it is built.
 package config
 
 import (
@@ -39,35 +39,32 @@ type Config struct {
 	HTTPAddr  string
 	LogFormat string
 	LogLevel  slog.Level
-	// Replica names this process in the X-Served-By header, for the racer's table.
-	Replica string
 
-	// RequestTimeout is the per-request context deadline (PLAN.md §11, A15).
+	// RequestTimeout is the per-request context deadline (§10, N10).
 	RequestTimeout time.Duration
 	// ShutdownDrain is how long /readyz reports 503 before the listener closes,
-	// so nginx stops routing to this replica first (A15).
+	// so a load balancer stops routing here first (N10).
 	ShutdownDrain time.Duration
 
 	// AdminAPIKey guards the admin routes (X-Admin-Key).
 	AdminAPIKey Secret
-	// DevEndpoints enables the dev-only routes and knobs: fake payments, the
-	// X-Chaos-Pause header, the naive strategy.
+	// DevEndpoints enables the dev-only routes: the fake provider's checkout
+	// (Day 5).
 	DevEndpoints bool
+
+	// InventoryWindowDays is how many nights ahead the window job keeps slots
+	// for (F3; the book's two years).
+	InventoryWindowDays int
 
 	PG      PGConfig
 	Redis   RedisConfig
 	Booking BookingConfig
 }
 
-// BookingConfig tunes the hold path (PLAN.md §12, A2).
+// BookingConfig tunes the hold path (§5).
 type BookingConfig struct {
-	Strategy   string // lock | optimistic | naive
-	NaiveDelay time.Duration
-
-	LockTTL  time.Duration
-	LockWait time.Duration
-	// LockTxGuard bounds the hold transaction by the lease deadline minus 1s.
-	LockTxGuard          bool
+	LockTTL              time.Duration
+	LockWait             time.Duration
 	HoldTTL              time.Duration
 	OptimisticMaxRetries int
 }
@@ -89,13 +86,13 @@ type RedisConfig struct {
 func Load(getenv func(string) string) (Config, error) {
 	r := &reader{get: getenv}
 	c := Config{
-		HTTPAddr:       r.str("HTTP_ADDR", ":8080"),
-		LogFormat:      strings.ToLower(r.str("LOG_FORMAT", "json")),
-		Replica:        r.str("REPLICA", "local"),
-		RequestTimeout: r.dur("REQUEST_TIMEOUT", 10*time.Second),
-		ShutdownDrain:  r.dur("SHUTDOWN_DRAIN", 5*time.Second),
-		AdminAPIKey:    r.requiredSecret("ADMIN_API_KEY"),
-		DevEndpoints:   r.bool("ENABLE_DEV_ENDPOINTS", false),
+		HTTPAddr:            r.str("HTTP_ADDR", ":8081"), // 8080 is notification-system-go's
+		LogFormat:           strings.ToLower(r.str("LOG_FORMAT", "json")),
+		RequestTimeout:      r.dur("REQUEST_TIMEOUT", 10*time.Second),
+		ShutdownDrain:       r.dur("SHUTDOWN_DRAIN", 5*time.Second),
+		AdminAPIKey:         r.requiredSecret("ADMIN_API_KEY"),
+		DevEndpoints:        r.bool("ENABLE_DEV_ENDPOINTS", false),
+		InventoryWindowDays: r.int("INVENTORY_WINDOW_DAYS", 730),
 		PG: PGConfig{
 			URL:              r.requiredSecret("DATABASE_URL"),
 			MaxConns:         int32(r.int("DB_MAX_CONNS", 20)), //nolint:gosec // range-checked below
@@ -105,11 +102,8 @@ func Load(getenv func(string) string) (Config, error) {
 			URL: Secret(r.str("REDIS_URL", "redis://localhost:6380/0")),
 		},
 		Booking: BookingConfig{
-			Strategy:             strings.ToLower(r.str("BOOKING_STRATEGY", "lock")),
-			NaiveDelay:           r.dur("NAIVE_DELAY", 50*time.Millisecond),
-			LockTTL:            r.dur("LOCK_TTL", 5*time.Second),
+			LockTTL:              r.dur("LOCK_TTL", 5*time.Second),
 			LockWait:             r.dur("LOCK_WAIT", 2*time.Second),
-			LockTxGuard:          r.bool("LOCK_TX_GUARD", true),
 			HoldTTL:              r.dur("HOLD_TTL", 10*time.Minute),
 			OptimisticMaxRetries: r.int("OPTIMISTIC_MAX_RETRIES", 5),
 		},
@@ -140,7 +134,10 @@ func Load(getenv func(string) string) (Config, error) {
 	if k := c.AdminAPIKey.Reveal(); k != "" && len(k) < 16 {
 		r.fail("ADMIN_API_KEY", "must be at least 16 characters")
 	}
-	validateBooking(r, c.Booking, c.DevEndpoints)
+	if n := c.InventoryWindowDays; n < 1 || n > 3650 {
+		r.fail("INVENTORY_WINDOW_DAYS", "want 1..3650, got %d", n)
+	}
+	validateBooking(r, c.Booking)
 
 	if err := r.err(); err != nil {
 		return Config{}, fmt.Errorf("config:\n%w", err)
@@ -148,26 +145,9 @@ func Load(getenv func(string) string) (Config, error) {
 	return c, nil
 }
 
-func validateBooking(r *reader, b BookingConfig, dev bool) {
-	switch b.Strategy {
-	case "lock", "optimistic":
-	case "naive":
-		if !dev {
-			// Broken on purpose: never one typo away in production.
-			r.fail("BOOKING_STRATEGY", "naive needs ENABLE_DEV_ENDPOINTS=true")
-		}
-	default:
-		r.fail("BOOKING_STRATEGY", "want lock, optimistic or naive, got %q", b.Strategy)
-	}
-	if b.NaiveDelay < 0 || b.NaiveDelay > 5*time.Second {
-		r.fail("NAIVE_DELAY", "want 0..5s, got %s", b.NaiveDelay)
-	}
+func validateBooking(r *reader, b BookingConfig) {
 	if b.LockTTL <= 0 || b.LockTTL > time.Minute {
 		r.fail("LOCK_TTL", "want (0, 1m], got %s", b.LockTTL)
-	}
-	if b.LockTxGuard && b.LockTTL <= time.Second {
-		// The guard's deadline is TTL - 1s (A2).
-		r.fail("LOCK_TTL", "must be over 1s while LOCK_TX_GUARD=true, got %s", b.LockTTL)
 	}
 	if b.LockWait < 0 {
 		r.fail("LOCK_WAIT", "must not be negative")

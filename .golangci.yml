@@ -71,10 +71,9 @@ linters:
         notify-client:
           files:
             - "!**/internal/notify/**"
-            - "!**/cmd/worker/**"
           deny:
             - pkg: github.com/zeayush/notification-system-go/pkg/client
-              desc: only notify/http.go and cmd/worker use the SDK (A12)
+              desc: only notify/http.go uses the SDK (F20)
 
   exclusions:
     rules:

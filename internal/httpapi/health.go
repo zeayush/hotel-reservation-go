@@ -13,7 +13,7 @@ const (
 	// pingTimeout bounds each dependency check, so /readyz answers quickly even
 	// when a dependency hangs.
 	pingTimeout = 500 * time.Millisecond
-	// healthTTL caches the result, so frequent nginx polling doesn't turn
+	// healthTTL caches the result, so frequent load-balancer polling doesn't turn
 	// /readyz into a load test of Postgres and Redis.
 	healthTTL = time.Second
 )
@@ -67,7 +67,6 @@ func (h *health) check(ctx context.Context) readyBody {
 	case pgErr != nil:
 		body = readyBody{Status: "unavailable", Down: []string{"postgres"}}
 	case redisErr != nil:
-		// cmd/api's PingRedis also fails while the lock breaker isn't closed.
 		body = readyBody{Status: "degraded", Degraded: []string{"redis"}}
 	}
 	h.at, h.last = now, body
@@ -85,9 +84,9 @@ func (h *handlers) healthz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, readyBody{Status: "ok"})
 }
 
-// readyz reports whether this replica should receive traffic. Redis down is
-// still 200: bookings fall back to optimistic locking without it (PLAN.md §5),
-// so nginx should keep the replica in rotation.
+// readyz reports whether this process should receive traffic. Redis down is
+// still 200: bookings fall back to optimistic locking without it (§5.2), so a
+// load balancer should keep the process in rotation.
 func (h *handlers) readyz(w http.ResponseWriter, r *http.Request) {
 	if h.draining() {
 		writeJSON(w, http.StatusServiceUnavailable, readyBody{Status: "draining"})

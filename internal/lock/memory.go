@@ -10,15 +10,14 @@ import (
 )
 
 // Memory is an in-process Locker for unit tests of code that takes leases. It
-// has Redis's semantics (all-or-nothing, TTL expiry, token ownership, Held)
-// with time from the injected clock. It is not distributed: never use it in a
+// has Redis's semantics (all-or-nothing, TTL expiry, token ownership) with
+// time from the injected clock. It is not distributed: never use it in a
 // binary.
 //
 // With a clock.Manual, Wait only elapses when the test advances the clock; use
 // Wait 0 for an immediate answer.
 type Memory struct {
 	clock clock.Clock
-	m     *Metrics
 
 	mu          sync.Mutex
 	held        map[string]memEntry
@@ -32,9 +31,9 @@ type memEntry struct {
 
 var _ Locker = (*Memory)(nil)
 
-// NewMemory returns an empty Memory locker. m may be nil.
-func NewMemory(c clock.Clock, m *Metrics) *Memory {
-	return &Memory{clock: c, m: m, held: make(map[string]memEntry)}
+// NewMemory returns an empty Memory locker.
+func NewMemory(c clock.Clock) *Memory {
+	return &Memory{clock: c, held: make(map[string]memEntry)}
 }
 
 // SetUnavailable makes every call fail with ErrUnavailable, as a dead Redis
@@ -69,12 +68,8 @@ func (l *Memory) AcquireAll(ctx context.Context, keys []string, opt AcquireOptio
 			return nil, err
 		}
 		if ok {
-			l.m.incAcquired()
-			lease := &memLease{l: l, leaseBase: leaseBase{keys: keys, token: token, m: l.m}}
-			lease.setDeadline(l.clock.Now().Add(opt.TTL))
-			return lease, nil
+			return &memLease{l: l, leaseBase: leaseBase{keys: keys, token: token}}, nil
 		}
-		l.m.incContended()
 		if !l.clock.Now().Before(deadline) {
 			return nil, ErrNotAcquired
 		}
@@ -116,39 +111,9 @@ func (l *Memory) liveLocked(k string, now time.Time) (memEntry, bool) {
 	return e, true
 }
 
-// ownedLocked counts the keys still holding token. l.mu must be held.
-func (l *Memory) ownedLocked(keys []string, token string) int {
-	now := l.clock.Now()
-	n := 0
-	for _, k := range keys {
-		if e, ok := l.liveLocked(k, now); ok && e.token == token {
-			n++
-		}
-	}
-	return n
-}
-
 type memLease struct {
 	leaseBase
 	l *Memory
-}
-
-func (r *memLease) Extend(_ context.Context, ttl time.Duration) error {
-	r.l.mu.Lock()
-	defer r.l.mu.Unlock()
-	if r.l.unavailable {
-		return fmt.Errorf("%w: memory locker set unavailable", ErrUnavailable)
-	}
-	if r.l.ownedLocked(r.keys, r.token) != len(r.keys) {
-		r.markLost()
-		return ErrLockLost
-	}
-	now := r.l.clock.Now()
-	for _, k := range r.keys {
-		r.l.held[k] = memEntry{token: r.token, expires: now.Add(ttl)}
-	}
-	r.setDeadline(now.Add(ttl))
-	return nil
 }
 
 func (r *memLease) Release(context.Context) error {
@@ -158,29 +123,17 @@ func (r *memLease) Release(context.Context) error {
 		if r.l.unavailable {
 			return fmt.Errorf("%w: memory locker set unavailable", ErrUnavailable)
 		}
-		n := r.l.ownedLocked(r.keys, r.token)
+		now := r.l.clock.Now()
+		n := 0
 		for _, k := range r.keys {
-			if e, ok := r.l.held[k]; ok && e.token == r.token {
+			if e, ok := r.l.liveLocked(k, now); ok && e.token == r.token {
 				delete(r.l.held, k)
+				n++
 			}
 		}
 		if n < len(r.keys) {
-			r.markLost()
 			return fmt.Errorf("%w: released %d of %d keys", ErrLockLost, n, len(r.keys))
 		}
 		return nil
 	})
-}
-
-func (r *memLease) Held(context.Context) (bool, error) {
-	r.l.mu.Lock()
-	defer r.l.mu.Unlock()
-	if r.l.unavailable {
-		return false, fmt.Errorf("%w: memory locker set unavailable", ErrUnavailable)
-	}
-	if r.l.ownedLocked(r.keys, r.token) != len(r.keys) {
-		r.markLost()
-		return false, nil
-	}
-	return true, nil
 }

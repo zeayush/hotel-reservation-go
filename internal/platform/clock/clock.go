@@ -1,5 +1,6 @@
-// Package clock provides injectable wall-clock time, so the reaper, reminders,
-// refund backoff and the lock's breaker can be tested without sleeping.
+// Package clock provides injectable wall-clock time, so expiry, reminders,
+// refund backoff, the inventory window and the lock can be tested without
+// sleeping.
 package clock
 
 import (

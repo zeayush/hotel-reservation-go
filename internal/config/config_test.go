@@ -26,7 +26,7 @@ func TestLoad_Defaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.HTTPAddr != ":8080" || c.LogFormat != "json" || c.LogLevel != slog.LevelInfo {
+	if c.HTTPAddr != ":8081" || c.LogFormat != "json" || c.LogLevel != slog.LevelInfo || c.InventoryWindowDays != 730 {
 		t.Errorf("core defaults: %+v", c)
 	}
 	if c.RequestTimeout != 10*time.Second || c.PG.MaxConns != 20 || c.DevEndpoints {
@@ -67,8 +67,7 @@ func TestLoad_Booking(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := c.Booking
-	if b.Strategy != "lock" || b.NaiveDelay != 50*time.Millisecond ||
-		b.LockTTL != 5*time.Second || b.LockWait != 2*time.Second || !b.LockTxGuard ||
+	if b.LockTTL != 5*time.Second || b.LockWait != 2*time.Second ||
 		b.HoldTTL != 10*time.Minute || b.OptimisticMaxRetries != 5 {
 		t.Errorf("booking defaults = %+v", b)
 	}
@@ -78,15 +77,13 @@ func TestLoad_Booking(t *testing.T) {
 		set  map[string]string
 		want string // "" = valid
 	}{
-		{"guard needs TTL over 1s", map[string]string{"LOCK_TTL": "1s"}, "LOCK_TTL"},
-		{"guard off allows 1s", map[string]string{"LOCK_TTL": "1s", "LOCK_TX_GUARD": "false"}, ""},
+		{"short TTL", map[string]string{"LOCK_TTL": "1s"}, ""},
+		{"zero TTL", map[string]string{"LOCK_TTL": "0s"}, "LOCK_TTL"},
 		{"hold too short", map[string]string{"HOLD_TTL": "30s"}, "HOLD_TTL"},
 		{"no retries", map[string]string{"OPTIMISTIC_MAX_RETRIES": "0"}, "OPTIMISTIC_MAX_RETRIES"},
 		{"negative wait", map[string]string{"LOCK_WAIT": "-1s"}, "LOCK_WAIT"},
-		{"optimistic", map[string]string{"BOOKING_STRATEGY": "Optimistic"}, ""},
-		{"unknown strategy", map[string]string{"BOOKING_STRATEGY": "mutex"}, "BOOKING_STRATEGY"},
-		{"naive outside dev", map[string]string{"BOOKING_STRATEGY": "naive"}, "BOOKING_STRATEGY"},
-		{"naive in dev", map[string]string{"BOOKING_STRATEGY": "naive", "ENABLE_DEV_ENDPOINTS": "true"}, ""},
+		{"no window", map[string]string{"INVENTORY_WINDOW_DAYS": "0"}, "INVENTORY_WINDOW_DAYS"},
+		{"short window", map[string]string{"INVENTORY_WINDOW_DAYS": "30"}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

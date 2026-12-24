@@ -1,11 +1,12 @@
-// Package lock is layer 1 of double-booking protection (PLAN.md §0, §4): an
-// all-or-nothing lease over the (room type, night) slot keys of a stay.
+// Package lock is the distributed lock per slot (curriculum: "Redis SET NX
+// with TTL"): a lease over the (room type, night) keys of a stay, taken all
+// or nothing.
 //
-// The lock is an optimisation, not the guarantee. It sheds contention before it
-// reaches Postgres; correctness comes from the conditional UPDATE (layer 2)
-// and the CHECK constraint (layer 3). Code that holds a lease must still assume
-// it can be lost at any moment (a GC pause, a Redis failover), which is why
-// Held and Deadline exist (A2, A3).
+// The lock keeps concurrent bookers of the same nights out of each other's
+// way. Correctness still comes from the database: the version check on the
+// inventory rows and the CHECK constraint (System Design Interview Vol 2,
+// ch. 7, "concurrency issues"). A lease can expire under a slow holder, so
+// the booking code never trusts it alone.
 package lock
 
 import (
@@ -26,18 +27,20 @@ var (
 	// ErrNotAcquired is contention: another holder kept a key for the whole
 	// wait. The caller answers SLOT_BUSY.
 	ErrNotAcquired = errors.New("lock: not acquired within wait time")
-	// ErrUnavailable means the backend failed or the breaker is open. The caller
-	// falls back to optimistic locking (PLAN.md §5).
+	// ErrUnavailable means Redis failed. The caller falls back to optimistic
+	// locking (curriculum: "optimistic locking with version counter as
+	// fallback").
 	ErrUnavailable = errors.New("lock: backend unavailable")
-	// ErrLockLost means the lease expired, or another holder now owns a key.
+	// ErrLockLost means the lease expired before Release, or another holder
+	// owns a key now.
 	ErrLockLost = errors.New("lock: lease no longer held")
 )
 
-// Defaults (PLAN.md §12).
+// Defaults (IMPLEMENTATION_PLAN.md §11).
 const (
 	DefaultTTL  = 5 * time.Second
 	DefaultWait = 2 * time.Second
-	// releaseTimeout bounds ReleaseDetached (PLAN.md §4).
+	// releaseTimeout bounds ReleaseDetached.
 	releaseTimeout = 500 * time.Millisecond
 )
 
@@ -71,19 +74,10 @@ type Lease interface {
 	Keys() []string
 	// Token is the random value stored under every key.
 	Token() string
-	// Extend resets the TTL of every key, if every key is still held;
-	// otherwise ErrLockLost.
-	Extend(ctx context.Context, ttl time.Duration) error
 	// Release deletes the keys this lease still holds. If it held fewer than
 	// all of them, the lease had expired: ErrLockLost. Release is idempotent:
 	// later calls return the first call's result.
 	Release(ctx context.Context) error
-	// Held reports whether every key still holds this lease's token (A3).
-	Held(ctx context.Context) (bool, error)
-	// Deadline is acquiredAt + TTL, measured on the local clock after the
-	// acquire returned: a slight over-estimate of the backend's own expiry,
-	// which is why the transaction guard subtracts a whole second (A2).
-	Deadline() time.Time
 }
 
 // Keys returns the sorted slot keys for a stay: lock:inv:{rt:<id>}:<date>.
@@ -95,13 +89,13 @@ func Keys(roomTypeID int64, nights []domain.Date) []string {
 		keys[i] = fmt.Sprintf("lock:inv:{rt:%d}:%s", roomTypeID, d)
 	}
 	// YYYY-MM-DD sorts lexically in date order, and the prefix is shared, so
-	// this is date order: the global lock order (PLAN.md §5).
+	// this is date order: the global lock order (IMPLEMENTATION_PLAN.md §5.3).
 	slices.Sort(keys)
 	return slices.Compact(keys)
 }
 
-// ReleaseDetached releases l even if ctx is already cancelled, within 500ms
-// (PLAN.md §4): a request that timed out must still free its slots.
+// ReleaseDetached releases l even if ctx is already cancelled, within 500ms:
+// a request that timed out must still free its slots.
 func ReleaseDetached(ctx context.Context, l Lease) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
 	defer cancel()

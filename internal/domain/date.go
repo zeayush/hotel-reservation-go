@@ -13,7 +13,7 @@ const DateLayout = "2006-01-02"
 
 // Date is a calendar date with no time zone: a stay night, a check-in day.
 // Using time.Time for these is how "today in IST is tomorrow in UTC" bugs
-// happen (PLAN.md §17).
+// happen (IMPLEMENTATION_PLAN.md §17).
 //
 // The zero Date is not a valid date; IsZero reports it. Dates are comparable
 // with == and usable as map keys.

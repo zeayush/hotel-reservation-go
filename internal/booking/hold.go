@@ -19,7 +19,7 @@ var (
 	// errVersionConflict: the conditional update matched fewer nights than
 	// were read. The transaction was rolled back; the caller retries.
 	errVersionConflict = errors.New("booking: version conflict")
-	// errReplay: the reservation insert found the key already used (A1). The
+	// errReplay: the reservation insert found the key already used (N2). The
 	// transaction was rolled back; the caller replays the stored reservation.
 	// It is a normal outcome, not a failure.
 	errReplay = errors.New("booking: idempotency key already used")
@@ -27,36 +27,33 @@ var (
 
 // HoldResult is a hold. Replayed reports that the key had already been used
 // with the same request: the reservation is the original, in its current
-// state (HTTP 200 + Idempotent-Replayed, A1's replay contract).
+// state (HTTP 200 + Idempotent-Replayed).
 type HoldResult struct {
 	Reservation domain.Reservation
 	Replayed    bool
 }
 
-// Hold places a PENDING_PAYMENT hold (PLAN.md §5 with A1's order):
+// Hold places a PENDING reservation (§6.1):
 //
-//  1. validate (today in the hotel's timezone); load the room type
-//  2. fast path: the key is already used → replay or IDEMPOTENCY_MISMATCH
-//     then by Config.Strategy (strategy.go): lock (below), optimistic (steps
-//     4-5 without a lease), or naive (broken on purpose)
-//  3. lease the stay's slot keys
-//     unavailable → optimistic path; contention → replay check, then SLOT_BUSY
-//  4. one transaction, under the A2 deadline guard:
-//     insert the reservation FIRST (A1) → read slots → conditional update
-//  5. version conflict on the lock path → A3 accounting, release, optimistic
-//  6. release the lease, before any third-party call
+//  1. validate (today in the hotel's timezone); load the room type and hotel
+//  2. price the stay from the nightly rates (F7)
+//  3. the key is already used → replay, or IDEMPOTENCY_MISMATCH
+//  4. lock the stay's slot keys
+//     unavailable → the optimistic path; contention → replay check, then SLOT_BUSY
+//  5. one transaction: insert the reservation FIRST (N2) → read the slots →
+//     conditional update; a version conflict under the lock → release it
+//     and go optimistic
+//  6. release the lock, before any third-party call
 //
-// TODO(booking/hold.go + payment, Day 4): step 9, CreateOrder after release,
-// recorded in payment_orders (A6); a failure still returns the hold.
-func (s *Service) Hold(ctx context.Context, req HoldRequest) (res HoldResult, err error) {
-	defer func() { s.m.hold(string(s.cfg.Strategy), outcomeOf(res, err)) }()
-
+// TODO(payment, Day 5): step 7, CreateOrder after the release; a failure still
+// returns the hold.
+func (s *Service) Hold(ctx context.Context, req HoldRequest) (HoldResult, error) {
 	req = req.normalized()
 	if req.RoomTypeID <= 0 {
 		return HoldResult{}, domain.Invalid("room_type_id", "must be a positive integer")
 	}
 	if req.WaitlistEntryID != uuid.Nil {
-		// TODO(store/postgres/waitlist.go, Day 6): MarkOffered in holdTx (A9).
+		// TODO(store/postgres/waitlist.go, Day 6): MarkOffered in holdTx (N6).
 		// Until then a waitlist hold would commit without its offer.
 		return HoldResult{}, errors.New("booking: waitlist holds are not supported yet")
 	}
@@ -71,37 +68,34 @@ func (s *Service) Hold(ctx context.Context, req HoldRequest) (res HoldResult, er
 	if err := req.Validate(domain.DateOf(s.clock.Now(), loc)); err != nil {
 		return HoldResult{}, err
 	}
-	r := s.newReservation(req, rt)
+	nightly, err := s.store.NightlyPrices(ctx, rt.ID, req.CheckIn, req.CheckOut)
+	if err != nil {
+		return HoldResult{}, fmt.Errorf("hold: price: %w", err)
+	}
+	if n := req.CheckIn.DaysUntil(req.CheckOut); len(nightly) != n {
+		return HoldResult{}, fmt.Errorf("hold: priced %d of %d nights of room type %d", len(nightly), n, rt.ID)
+	}
+	r := s.newReservation(req, rt, domain.StayPrice(nightly, req.Rooms))
 	ttl := s.holdTTL(req)
 
-	// Step 2: the cheap check. Not the guarantee: a duplicate whose original
-	// hasn't committed passes it, and the insert in holdTx catches it (A1).
+	// Step 3: the cheap check. Not the guarantee: a duplicate whose original
+	// hasn't committed passes it, and the insert in holdTx catches it (N2).
 	if res, ok, err := s.replay(ctx, r); ok || err != nil {
 		return res, err
-	}
-
-	switch s.cfg.Strategy {
-	case StrategyOptimistic:
-		return s.optimisticHold(ctx, r, ttl)
-	case StrategyNaive:
-		return s.naiveHold(ctx, r, ttl)
-	case StrategyLock:
 	}
 	return s.lockedHold(ctx, r, ttl)
 }
 
-// lockedHold is steps 3-6 of Hold: the default strategy.
-func (s *Service) lockedHold(ctx context.Context, r domain.Reservation, ttl time.Duration) (res HoldResult, err error) {
+// lockedHold is steps 4-6 of Hold.
+func (s *Service) lockedHold(ctx context.Context, r domain.Reservation, ttl time.Duration) (HoldResult, error) {
 	lease, err := s.locker.AcquireAll(ctx, lock.Keys(r.RoomTypeID, r.Nights()),
 		lock.AcquireOptions{TTL: s.cfg.LockTTL, Wait: s.cfg.LockWait})
 	switch {
 	case errors.Is(err, lock.ErrUnavailable):
-		s.m.fallback()
-		s.log.WarnContext(ctx, "lock backend unavailable; optimistic fallback",
-			slog.String(logging.KeyStrategy, string(s.cfg.Strategy)), logging.Err(err))
+		s.log.WarnContext(ctx, "lock backend unavailable; optimistic fallback", logging.Err(err))
 		return s.optimisticHold(ctx, r, ttl)
 	case errors.Is(err, lock.ErrNotAcquired):
-		// A duplicate of a slow original waits on the original's lease. If the
+		// A duplicate of a slow original waits on the original's lock. If the
 		// original has committed by now, replay it rather than answer 409.
 		if res, ok, err := s.replay(ctx, r); ok || err != nil {
 			return res, err
@@ -112,58 +106,29 @@ func (s *Service) lockedHold(ctx context.Context, r domain.Reservation, ttl time
 	}
 	defer s.release(ctx, lease)
 
-	res, err = s.holdUnderLease(ctx, lease, r, ttl)
+	res, err := s.holdTx(ctx, r, ttl)
 	if errors.Is(err, errVersionConflict) {
-		s.onLockPathConflict(ctx, lease)
-		s.release(ctx, lease) // don't hold the lease through the retries
+		// Under the lock, a conflict means another writer changed a slot
+		// without it: an admin resize, a release, or a holder whose lock had
+		// expired (or ours had). The version check refused the stale write;
+		// retry without the lock.
+		s.log.InfoContext(ctx, "version conflict under the slot lock; retrying optimistically",
+			slog.String(logging.KeyReservationID, r.ID.String()), logging.Token(lease.Token()))
+		s.release(ctx, lease) // don't hold the lock through the retries
 		return s.optimisticHold(ctx, r, ttl)
 	}
 	return res, err
 }
 
-// holdUnderLease runs the hold transaction under the A2 guard and reports a
-// guard hit as SLOT_BUSY: the client's retry either books or gets SOLD_OUT.
-func (s *Service) holdUnderLease(ctx context.Context, lease lock.Lease, r domain.Reservation, ttl time.Duration) (HoldResult, error) {
-	txCtx, cancel := s.txContext(ctx, lease)
-	defer cancel()
-	res, err := s.holdTx(txCtx, r, ttl)
-	if err != nil && ctx.Err() == nil && errors.Is(txCtx.Err(), context.DeadlineExceeded) {
-		s.m.txDeadline()
-		s.log.WarnContext(ctx, "hold transaction reached the lease deadline; rolled back before it could write unguarded",
-			slog.String(logging.KeyReservationID, r.ID.String()), logging.Token(lease.Token()))
-		return HoldResult{}, fmt.Errorf("hold %s: lease about to expire: %w", r.ID, domain.ErrSlotBusy)
-	}
-	return res, err
-}
-
-// onLockPathConflict is A3: a version conflict while holding the lease is not
-// proof the lease was lost. Other writers bump versions without the lock (an
-// admin PATCH, a replica booking optimistically, the reaper with Redis down).
-func (s *Service) onLockPathConflict(ctx context.Context, lease lock.Lease) {
-	held, err := lease.Held(ctx)
-	switch {
-	case err != nil:
-		s.log.WarnContext(ctx, "version conflict on the lock path; lease state unknown",
-			logging.Token(lease.Token()), logging.Err(err))
-	case held:
-		s.m.versionConflict(pathLock)
-	default:
-		// lease.Held counted lock_lost_total (once per lease).
-		s.log.WarnContext(ctx, "version conflict on the lock path: lease lost mid-transaction; layer 2 caught it",
-			logging.Token(lease.Token()))
-	}
-}
-
-// optimisticHold is the hold without the lease: the transaction in a retry
-// loop with full-jitter backoff (PLAN.md §5). Used when the lock backend is
-// down, and once after a lock-path conflict.
+// optimisticHold is the hold without the lock: the transaction in a retry
+// loop with full-jitter backoff (F12). Used when Redis is down, and after a
+// version conflict under the lock.
 func (s *Service) optimisticHold(ctx context.Context, r domain.Reservation, ttl time.Duration) (HoldResult, error) {
 	for attempt := range s.cfg.OptimisticMaxRetries {
 		res, err := s.holdTx(ctx, r, ttl)
 		if !errors.Is(err, errVersionConflict) {
 			return res, err
 		}
-		s.m.versionConflict(pathOptimistic)
 		if err := sleepJitter(ctx, optimisticBackoff<<attempt); err != nil {
 			return HoldResult{}, fmt.Errorf("hold %s: %w", r.ID, err)
 		}
@@ -177,7 +142,7 @@ func (s *Service) holdTx(ctx context.Context, r domain.Reservation, ttl time.Dur
 	nights := r.Nights()
 	var stored domain.Reservation
 	err := s.store.WithTx(ctx, func(tx Tx) error {
-		// A1: the first write. A concurrent duplicate blocks here until its
+		// N2: the first write. A concurrent duplicate blocks here until its
 		// original ends; if the original committed, we replay it and the
 		// inventory check never runs for the duplicate.
 		got, inserted, err := tx.InsertReservation(ctx, r, ttl)
@@ -198,16 +163,11 @@ func (s *Service) holdTx(ctx context.Context, r domain.Reservation, ttl time.Dur
 		}
 		dates, versions := make([]domain.Date, len(slots)), make([]int64, len(slots))
 		for i, sl := range slots {
-			if sl.Available() < r.Rooms {
+			if sl.Available() < r.Rooms { // capacity, overbooking included (F6)
 				return fmt.Errorf("no availability for %s: %w", sl.Date, domain.ErrSoldOut)
 			}
 			dates[i], versions[i] = sl.Date, sl.Version
 		}
-
-		// A2: the chaos hook sits exactly here, between the read and the
-		// conditional update, so a stalled holder reaches the update with
-		// the versions it read before its lease expired.
-		s.pauseAfterRead(ctx)
 
 		n, err := tx.ReserveSlots(ctx, r.RoomTypeID, dates, versions, r.Rooms)
 		if err != nil {
@@ -217,9 +177,8 @@ func (s *Service) holdTx(ctx context.Context, r domain.Reservation, ttl time.Dur
 			return errVersionConflict // RowsAffected is the only signal
 		}
 
-		// TODO(store/postgres/outbox.go, Day 5): outbox reservation.held {source}.
-		// TODO(store/postgres/notifications.go, Day 6): enqueue hold_expiring at
-		// hold_expires_at - lead, payload frozen (A10).
+		// TODO(store/postgres/notifications.go, Day 6): queue booking_held now
+		// and hold_expiring at hold_expires_at - lead, payload frozen (N8).
 		stored = got
 		return nil
 	})
@@ -259,17 +218,18 @@ func (s *Service) replay(ctx context.Context, r domain.Reservation) (HoldResult,
 	return HoldResult{Reservation: existing, Replayed: true}, true, nil
 }
 
-func (s *Service) newReservation(req HoldRequest, rt domain.RoomType) domain.Reservation {
+func (s *Service) newReservation(req HoldRequest, rt domain.RoomType, amount int64) domain.Reservation {
 	return domain.Reservation{
 		ID:              s.ids.New(),
+		HotelID:         rt.HotelID,
 		RoomTypeID:      rt.ID,
 		CheckIn:         req.CheckIn,
 		CheckOut:        req.CheckOut,
 		Rooms:           req.Rooms,
 		GuestID:         req.GuestID,
 		Guest:           req.Guest,
-		Status:          domain.StatusPendingPayment,
-		AmountPaise:     domain.StayPrice(rt.PricePaise, req.CheckIn.DaysUntil(req.CheckOut), req.Rooms),
+		Status:          domain.StatusPending,
+		AmountPaise:     amount,
 		Currency:        currency,
 		IdempotencyKey:  req.IdempotencyKey,
 		RequestHash:     req.Hash(),
@@ -283,25 +243,4 @@ func (s *Service) holdTTL(req HoldRequest) time.Duration {
 		return req.HoldTTL
 	}
 	return s.cfg.HoldTTL
-}
-
-func outcomeOf(res HoldResult, err error) string {
-	var ve *domain.ValidationError
-	switch {
-	case err == nil && res.Replayed:
-		return outcomeReplayed
-	case err == nil:
-		return outcomeCreated
-	case errors.Is(err, domain.ErrSoldOut):
-		return outcomeSoldOut
-	case errors.Is(err, domain.ErrNotBookable):
-		return outcomeNotBookable
-	case errors.Is(err, domain.ErrSlotBusy):
-		return outcomeSlotBusy
-	case errors.Is(err, domain.ErrIdempotencyMismatch):
-		return outcomeMismatch
-	case errors.As(err, &ve):
-		return outcomeInvalid
-	}
-	return outcomeError
 }

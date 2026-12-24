@@ -19,7 +19,7 @@ var (
 	errPanic                  = errors.New("handler panic")
 )
 
-// errorBody is the one error envelope every endpoint uses (PLAN.md §11):
+// errorBody is the one error envelope every endpoint uses (§10):
 //
 //	{"error": {"code": "SOLD_OUT", "message": "...", "waitlist_eligible": true, "request_id": "..."}}
 type errorBody struct {
@@ -45,7 +45,7 @@ func e(status int, code, msg string) apiError {
 	return apiError{status: status, detail: errorDetail{Code: code, Message: msg}}
 }
 
-// classify maps an error to its response (PLAN.md §11). Most specific first. The
+// classify maps an error to its response (§10). Most specific first. The
 // message of an unknown error is never sent: internals don't leak to clients.
 func classify(err error) apiError {
 	var (

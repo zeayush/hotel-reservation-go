@@ -10,7 +10,12 @@ func Percent(amount int64, pct int) int64 {
 	return amount * int64(pct) / 100
 }
 
-// StayPrice returns the price of a stay: price per night × nights × rooms.
-func StayPrice(pricePerNight int64, nights, rooms int) int64 {
-	return pricePerNight * int64(nights) * int64(rooms)
+// StayPrice returns the price of a stay: the sum of the nightly rates, times
+// the rooms.
+func StayPrice(nightly []Rate, rooms int) int64 {
+	var sum int64
+	for _, r := range nightly {
+		sum += r.PricePaise
+	}
+	return sum * int64(rooms)
 }

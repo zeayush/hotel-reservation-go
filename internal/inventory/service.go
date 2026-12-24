@@ -1,153 +1,56 @@
-// Package inventory manages hotels, room types and their slots, and answers
-// availability questions. It never books: that is the booking package's
-// critical section.
+// Package inventory manages the slots (the book's room_type_inventory), fills
+// the inventory window, and answers availability questions. It never books:
+// that is the booking package's critical section.
 package inventory
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
-	"time"
 
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
+	"github.com/zeayush/hotel-reservation-go/internal/platform/clock"
 )
 
 // Limits on admin input.
 const (
-	// MaxSlotRange is the most nights one create-slots call may cover.
-	MaxSlotRange = 366
+	// MaxSlotRange is the most nights one create-slots call may cover: the
+	// inventory window (730) plus one.
+	MaxSlotRange = 731
 	// MaxInventory is the most rooms of one type on one night.
 	MaxInventory = 10_000
-)
-
-// Defaults for a new hotel and room type (PLAN.md §3).
-const (
-	DefaultTimezone     = "Asia/Kolkata"
-	DefaultCheckinHour  = 14
-	DefaultRefundPolicy = `{"name":"full"}`
+	// DefaultWindowDays is the book's two years of bookable dates (F3).
+	DefaultWindowDays = 730
 )
 
 // Service is the inventory service.
 type Service struct {
-	store Store
+	store      Store
+	clock      clock.Clock
+	windowDays int
 }
 
-// New returns a Service. It panics on a nil store: that is a wiring bug.
-func New(s Store) *Service {
-	if s == nil {
-		panic("inventory.New: nil store")
+// New returns a Service whose window job keeps windowDays nights of slots
+// ahead of each hotel's today. It panics on a nil dependency or a
+// non-positive window: that is a wiring bug.
+func New(s Store, c clock.Clock, windowDays int) *Service {
+	if s == nil || c == nil || windowDays <= 0 {
+		panic("inventory.New: nil dependency or non-positive window")
 	}
-	return &Service{store: s}
-}
-
-// NewHotel is the input of CreateHotel. Zero Timezone and CheckinTime take the
-// defaults.
-type NewHotel struct {
-	Name        string
-	Timezone    string
-	CheckinTime *domain.TimeOfDay
-}
-
-// CreateHotel validates and stores a hotel.
-func (s *Service) CreateHotel(ctx context.Context, in NewHotel) (domain.Hotel, error) {
-	h := domain.Hotel{
-		Name:        strings.TrimSpace(in.Name),
-		Timezone:    strings.TrimSpace(in.Timezone),
-		CheckinTime: domain.TimeOfDay{Hour: DefaultCheckinHour},
-	}
-	if h.Name == "" {
-		return domain.Hotel{}, domain.Invalid("name", "is required")
-	}
-	if h.Timezone == "" {
-		h.Timezone = DefaultTimezone
-	}
-	// time.LoadLocation accepts "Local" and treats "" as UTC; neither is a
-	// hotel's timezone.
-	if _, err := time.LoadLocation(h.Timezone); err != nil || h.Timezone == "Local" {
-		return domain.Hotel{}, domain.Invalid("timezone", "unknown IANA timezone %q", h.Timezone)
-	}
-	if in.CheckinTime != nil {
-		h.CheckinTime = *in.CheckinTime
-	}
-	created, err := s.store.CreateHotel(ctx, h)
-	if err != nil {
-		return domain.Hotel{}, fmt.Errorf("create hotel: %w", err)
-	}
-	return created, nil
-}
-
-// NewRoomType is the input of CreateRoomType. A nil RefundPolicy takes the
-// default ({"name":"full"}).
-type NewRoomType struct {
-	HotelID      int64
-	Name         string
-	PricePaise   int64
-	RefundPolicy json.RawMessage
-}
-
-// CreateRoomType validates and stores a room type. A missing hotel is
-// domain.ErrNotFound.
-func (s *Service) CreateRoomType(ctx context.Context, in NewRoomType) (domain.RoomType, error) {
-	rt := domain.RoomType{
-		HotelID:      in.HotelID,
-		Name:         strings.TrimSpace(in.Name),
-		PricePaise:   in.PricePaise,
-		RefundPolicy: in.RefundPolicy,
-	}
-	if rt.Name == "" {
-		return domain.RoomType{}, domain.Invalid("name", "is required")
-	}
-	if rt.PricePaise < 0 {
-		return domain.RoomType{}, domain.Invalid("price_paise", "must not be negative")
-	}
-	if len(rt.RefundPolicy) == 0 {
-		rt.RefundPolicy = json.RawMessage(DefaultRefundPolicy)
-	}
-	if err := checkPolicyShape(rt.RefundPolicy); err != nil {
-		return domain.RoomType{}, err
-	}
-	created, err := s.store.CreateRoomType(ctx, rt)
-	if err != nil {
-		return domain.RoomType{}, fmt.Errorf("create room type: %w", err)
-	}
-	return created, nil
-}
-
-// checkPolicyShape accepts {"name": "<non-empty>", "params": {...}?}.
-//
-// TODO(refund/policy.go, Day 5): build the policy through the registry here,
-// so an unknown name or bad params is a 400 now, not a 500 at cancel time.
-func checkPolicyShape(raw json.RawMessage) error {
-	var spec struct {
-		Name   string          `json:"name"`
-		Params json.RawMessage `json:"params"`
-	}
-	if err := json.Unmarshal(raw, &spec); err != nil {
-		return domain.Invalid("refund_policy", "must be an object like {\"name\":\"full\"}")
-	}
-	if strings.TrimSpace(spec.Name) == "" {
-		return domain.Invalid("refund_policy.name", "is required")
-	}
-	return nil
+	return &Service{store: s, clock: c, windowDays: windowDays}
 }
 
 // SlotsResult reports what CreateSlots did.
 type SlotsResult struct {
 	Written []domain.Date
 	// Skipped are nights left unchanged because more rooms are already reserved
-	// than the requested total.
+	// than the new capacity allows.
 	Skipped []domain.Date
 }
 
 // CreateSlots creates or resizes the slots of room type rt for every night from
-// first to last, inclusive.
-//
-// TODO(lock/redis.go, Day 2): take the slot locks for the range, in chunks of
-// 31 nights, so a resize can't interleave with a booking's read and write. The
-// version bump already makes such a booking conflict and retry; the lock
-// spares it the retry.
+// first to last, inclusive (F4). Each slot takes the hotel's overbooking. A
+// missing or deleted room type is domain.ErrNotFound.
 func (s *Service) CreateSlots(ctx context.Context, rt int64, first, last domain.Date, total int) (SlotsResult, error) {
 	if first.IsZero() || last.IsZero() {
 		return SlotsResult{}, domain.Invalid("from", "from and to are required")
@@ -160,6 +63,9 @@ func (s *Service) CreateSlots(ctx context.Context, rt int64, first, last domain.
 	}
 	if total < 0 || total > MaxInventory {
 		return SlotsResult{}, domain.Invalid("total_inventory", "want 0..%d, got %d", MaxInventory, total)
+	}
+	if _, _, err := s.store.RoomType(ctx, rt); err != nil {
+		return SlotsResult{}, fmt.Errorf("create slots: %w", err)
 	}
 	written, err := s.store.UpsertSlots(ctx, rt, first, last, total)
 	if err != nil {
@@ -184,11 +90,10 @@ type PatchResult struct {
 // should be offered them.
 func (p PatchResult) Grew() bool { return p.Total > p.Previous }
 
-// PatchSlot sets one night's total inventory. A total below the rooms already
-// reserved is domain.ErrBelowReserved.
+// PatchSlot sets one night's total inventory. A total whose capacity is below
+// the rooms already reserved is domain.ErrBelowReserved.
 //
-// TODO(outbox/handlers.go, Day 5): when the result Grew, emit
-// inventory.released in the same transaction, so the waitlist runs (PLAN.md §10).
+// TODO(waitlist, Day 6): when the result Grew, run the promoter for the night.
 func (s *Service) PatchSlot(ctx context.Context, rt int64, night domain.Date, total int) (PatchResult, error) {
 	if night.IsZero() {
 		return PatchResult{}, domain.Invalid("date", "is required")
@@ -203,6 +108,17 @@ func (s *Service) PatchSlot(ctx context.Context, rt int64, night domain.Date, to
 	return PatchResult{Previous: prev, Total: total}, nil
 }
 
+// FillWindow creates the slots each hotel is missing for the next windowDays
+// nights (F3), sized to the room type's available rooms, and returns how many
+// it created. Existing slots are left alone. It is the inventory window job.
+func (s *Service) FillWindow(ctx context.Context) (int64, error) {
+	n, err := s.store.FillWindow(ctx, s.clock.Now(), s.windowDays)
+	if err != nil {
+		return 0, fmt.Errorf("inventory window: %w", err)
+	}
+	return n, nil
+}
+
 // Availability is the answer for one hotel and stay.
 type Availability struct {
 	HotelID   int64
@@ -215,12 +131,14 @@ type Availability struct {
 // RoomTypeAvailability is one room type's availability for the stay.
 type RoomTypeAvailability struct {
 	RoomType domain.RoomType
-	// Available is the fewest free rooms on any night of the stay, and 0 if any
-	// night has no slot: such a stay can't be booked (NOT_BOOKABLE), so it
-	// mustn't look available.
+	// Available is the fewest free rooms on any night of the stay, overbooking
+	// included, and 0 if any night has no slot: such a stay can't be booked
+	// (NOT_BOOKABLE), so it mustn't look available.
 	Available int
 	// Bookable reports whether Available covers the requested rooms.
-	Bookable        bool
+	Bookable bool
+	// TotalPricePaise is the stay's price for the requested rooms: the sum of
+	// the nightly prices, times the rooms (F7).
 	TotalPricePaise int64
 	Nights          []NightAvailability
 }
@@ -228,14 +146,16 @@ type RoomTypeAvailability struct {
 // NightAvailability is one night of the stay. Exists is false where no slot
 // was created.
 type NightAvailability struct {
-	Date      domain.Date
-	Exists    bool
-	Available int
+	Date       domain.Date
+	Exists     bool
+	Capacity   int // the room count plus the overbooking allowance
+	Available  int
+	PricePaise int64
 }
 
 // Availability returns, for every room type of the hotel, how many rooms are
-// free for the nights [checkIn, checkOut). It reads committed rows without
-// locks; the hold path checks again.
+// free for the nights [checkIn, checkOut) and what the stay costs. It reads
+// committed rows without locks; the hold path checks again.
 func (s *Service) Availability(ctx context.Context, hotelID int64, checkIn, checkOut domain.Date, rooms int) (Availability, error) {
 	if err := validateStay(checkIn, checkOut, rooms); err != nil {
 		return Availability{}, err
@@ -251,7 +171,11 @@ func (s *Service) Availability(ctx context.Context, hotelID int64, checkIn, chec
 	if err != nil {
 		return Availability{}, fmt.Errorf("availability: %w", err)
 	}
-	return compute(hotelID, checkIn, checkOut, rooms, types, slots), nil
+	prices, err := s.store.NightlyPricesForHotel(ctx, hotelID, checkIn, checkOut)
+	if err != nil {
+		return Availability{}, fmt.Errorf("availability: %w", err)
+	}
+	return compute(hotelID, checkIn, checkOut, rooms, types, slots, prices), nil
 }
 
 func validateStay(checkIn, checkOut domain.Date, rooms int) error {
@@ -270,8 +194,12 @@ func validateStay(checkIn, checkOut domain.Date, rooms int) error {
 	return nil
 }
 
-// compute is the pure part of Availability.
-func compute(hotelID int64, checkIn, checkOut domain.Date, rooms int, types []domain.RoomType, slots []domain.Slot) Availability {
+// compute is the pure part of Availability. prices holds each room type's
+// nightly prices; a room type missing from it (deleted between the reads)
+// prices at its base.
+func compute(hotelID int64, checkIn, checkOut domain.Date, rooms int,
+	types []domain.RoomType, slots []domain.Slot, prices map[int64][]domain.Rate,
+) Availability {
 	type key struct {
 		rt   int64
 		date domain.Date
@@ -280,19 +208,30 @@ func compute(hotelID int64, checkIn, checkOut domain.Date, rooms int, types []do
 	for _, sl := range slots {
 		byNight[key{sl.RoomTypeID, sl.Date}] = sl
 	}
+	priceOf := make(map[key]int64)
+	for rt, rates := range prices {
+		for _, r := range rates {
+			priceOf[key{rt, r.Date}] = r.PricePaise
+		}
+	}
 	nights := domain.Nights(checkIn, checkOut)
 
 	out := Availability{HotelID: hotelID, CheckIn: checkIn, CheckOut: checkOut, Rooms: rooms}
 	for _, rt := range types {
-		a := RoomTypeAvailability{
-			RoomType:        rt,
-			TotalPricePaise: domain.StayPrice(rt.PricePaise, len(nights), rooms),
-			Nights:          make([]NightAvailability, len(nights)),
-		}
+		a := RoomTypeAvailability{RoomType: rt, Nights: make([]NightAvailability, len(nights))}
+		nightly := make([]domain.Rate, len(nights))
 		minFree, complete := -1, true
 		for i, d := range nights {
+			price, ok := priceOf[key{rt.ID, d}]
+			if !ok {
+				price = rt.PricePaise
+			}
+			nightly[i] = domain.Rate{Date: d, PricePaise: price}
+
 			sl, ok := byNight[key{rt.ID, d}]
-			a.Nights[i] = NightAvailability{Date: d, Exists: ok, Available: max(sl.Available(), 0)}
+			a.Nights[i] = NightAvailability{
+				Date: d, Exists: ok, Capacity: sl.Capacity(), Available: max(sl.Available(), 0), PricePaise: price,
+			}
 			if !ok {
 				complete = false
 				continue
@@ -305,6 +244,7 @@ func compute(hotelID int64, checkIn, checkOut domain.Date, rooms int, types []do
 			a.Available = minFree
 		}
 		a.Bookable = a.Available >= rooms
+		a.TotalPricePaise = domain.StayPrice(nightly, rooms)
 		out.RoomTypes = append(out.RoomTypes, a)
 	}
 	return out

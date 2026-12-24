@@ -14,16 +14,17 @@ import (
 
 var night1 = domain.NewDate(2026, 12, 24)
 
-func newReservation(rt int64, guest, key string) domain.Reservation {
+func newReservation(rt domain.RoomType, guest, key string) domain.Reservation {
 	return domain.Reservation{
 		ID:             uuid.Must(uuid.NewV7()),
-		RoomTypeID:     rt,
+		HotelID:        rt.HotelID,
+		RoomTypeID:     rt.ID,
 		CheckIn:        night1,
 		CheckOut:       night1.AddDays(2),
 		Rooms:          1,
 		GuestID:        guest,
 		Guest:          domain.Guest{Name: "Test Guest", Email: "guest@example.com"},
-		Status:         domain.StatusPendingPayment,
+		Status:         domain.StatusPending,
 		AmountPaise:    1_200_000,
 		Currency:       "INR",
 		IdempotencyKey: key,
@@ -48,7 +49,7 @@ func TestInsertReservation_RoundTrip(t *testing.T) {
 	t.Parallel()
 	s, _, _, rt := fixture(t)
 	ctx := t.Context()
-	in := newReservation(rt.ID, "u_1", "k1")
+	in := newReservation(rt, "u_1", "k1")
 
 	var got domain.Reservation
 	err := s.WithTx(ctx, func(tx *Tx) error {
@@ -63,8 +64,9 @@ func TestInsertReservation_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != in.ID || got.Status != domain.StatusPendingPayment || got.CheckOut != in.CheckOut ||
-		got.Guest.Email != "guest@example.com" || got.Guest.Phone != "" || got.WaitlistEntryID != uuid.Nil {
+	if got.ID != in.ID || got.Status != domain.StatusPending || got.CheckOut != in.CheckOut ||
+		got.Guest.Email != "guest@example.com" || got.Guest.Phone != "" || got.WaitlistEntryID != uuid.Nil ||
+		got.HotelID != in.HotelID || !got.PaidAt.IsZero() || got.CancelReason != "" || got.RefundPaise != 0 {
 		t.Errorf("stored = %+v", got)
 	}
 	// hold_expires_at is the database's now() + TTL.
@@ -84,7 +86,7 @@ func TestInsertReservation_RoundTrip(t *testing.T) {
 	}
 }
 
-// A1 at the store level: a second insert with the same key blocks on the
+// N2 at the store level: a second insert with the same key blocks on the
 // first's uncommitted row, then returns no row once the first commits.
 func TestInsertReservation_SameKeyWaitsForFirstCommit(t *testing.T) {
 	t.Parallel()
@@ -92,7 +94,7 @@ func TestInsertReservation_SameKeyWaitsForFirstCommit(t *testing.T) {
 	ctx := t.Context()
 
 	first := begin(t, pool)
-	if _, ok, err := first.InsertReservation(ctx, newReservation(rt.ID, "u_1", "k"), time.Minute); err != nil || !ok {
+	if _, ok, err := first.InsertReservation(ctx, newReservation(rt, "u_1", "k"), time.Minute); err != nil || !ok {
 		t.Fatalf("first insert: %v, %v", ok, err)
 	}
 
@@ -103,7 +105,7 @@ func TestInsertReservation_SameKeyWaitsForFirstCommit(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		_, ok, err := second.InsertReservation(ctx, newReservation(rt.ID, "u_1", "k"), time.Minute)
+		_, ok, err := second.InsertReservation(ctx, newReservation(rt, "u_1", "k"), time.Minute)
 		done <- result{ok, err}
 	}()
 
@@ -132,13 +134,13 @@ func TestInsertReservation_SameKeyAfterFirstRollback(t *testing.T) {
 	ctx := t.Context()
 
 	first := begin(t, pool)
-	if _, ok, err := first.InsertReservation(ctx, newReservation(rt.ID, "u_1", "k"), time.Minute); err != nil || !ok {
+	if _, ok, err := first.InsertReservation(ctx, newReservation(rt, "u_1", "k"), time.Minute); err != nil || !ok {
 		t.Fatalf("first insert: %v, %v", ok, err)
 	}
 	second := begin(t, pool)
 	done := make(chan bool, 1)
 	go func() {
-		_, ok, err := second.InsertReservation(ctx, newReservation(rt.ID, "u_1", "k"), time.Minute)
+		_, ok, err := second.InsertReservation(ctx, newReservation(rt, "u_1", "k"), time.Minute)
 		if err != nil {
 			t.Error(err)
 		}
@@ -228,7 +230,7 @@ func TestReservationsForGuest(t *testing.T) {
 	ctx := t.Context()
 	var ids []uuid.UUID
 	for _, key := range []string{"a", "b", "c"} {
-		r := newReservation(rt.ID, "u_1", key)
+		r := newReservation(rt, "u_1", key)
 		ids = append(ids, r.ID)
 		if err := s.WithTx(ctx, func(tx *Tx) error {
 			_, _, err := tx.InsertReservation(ctx, r, time.Minute)

@@ -30,9 +30,11 @@ const (
 // domain error. It is called once, at the method boundary. Errors that already
 // carry a domain classification pass through unchanged.
 //
-// A CHECK violation is never mapped to a domain error: the constraints are the
-// last layer of defence (PLAN.md §0, layer 3), so hitting one means a bug above
-// it. It stays a 500, with the constraint name in the log.
+// A CHECK violation is never mapped to a domain error here: the constraints are
+// the last line of defence (IMPLEMENTATION_PLAN.md §5.1, F13), so hitting one
+// means a bug above it. It stays a 500, with the constraint name in the log.
+// The one statement that expects a violation (UpdateHotel's overbooking
+// change, F6) checks for it itself, before calling mapErr.
 func mapErr(err error) error {
 	switch {
 	case err == nil:
@@ -73,7 +75,8 @@ func mapErr(err error) error {
 }
 
 // isCheckViolation reports whether err is a violation of the named CHECK
-// constraint. Tests use it to prove layer 3 holds.
+// constraint. Tests use it to prove the constraint holds (F13), and
+// UpdateHotel to report an overbooking change below what's reserved.
 func isCheckViolation(err error, constraint string) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == codeCheckViolation && pgErr.ConstraintName == constraint

@@ -22,11 +22,11 @@ const (
 	MaxEmailLen          = 254
 )
 
-// waitlistKeyPrefix is the promoter's idempotency-key namespace (A9).
+// waitlistKeyPrefix is the promoter's idempotency-key namespace (§6.6).
 const waitlistKeyPrefix = "waitlist:"
 
 // WaitlistKey is the idempotency key the promoter uses for an entry's hold, so
-// a redelivered promotion replays instead of holding twice (A9).
+// a repeated promotion replays instead of holding twice (§6.6, N6).
 func WaitlistKey(entryID uuid.UUID) string { return waitlistKeyPrefix + entryID.String() }
 
 // HoldRequest asks for a hold on Rooms rooms of one room type for the nights
@@ -43,7 +43,7 @@ type HoldRequest struct {
 	// Set by the server, never by a client.
 	HoldTTL         time.Duration // 0 = the configured default
 	Source          string        // "" or domain.SourceDirect | domain.SourceWaitlist
-	WaitlistEntryID uuid.UUID     // set iff Source is waitlist (A9)
+	WaitlistEntryID uuid.UUID     // set iff Source is waitlist (N6)
 }
 
 // normalized trims the free-text fields, so " Asha " and "Asha" are one
@@ -63,7 +63,7 @@ func (r HoldRequest) normalized() HoldRequest {
 // e164 is "+", a non-zero digit, then 7 to 14 more digits.
 var e164 = regexp.MustCompile(`^\+[1-9][0-9]{7,14}$`)
 
-// Validate checks r against PLAN.md §5 step 1. today is the current date in
+// Validate checks r against IMPLEMENTATION_PLAN.md §6.1 step 1. today is the current date in
 // the HOTEL's timezone: a guest in UTC booking an IST hotel at 23:30 UTC is
 // already on the hotel's next day. Call it on a normalized request.
 func (r HoldRequest) Validate(today domain.Date) error {
@@ -133,7 +133,7 @@ func (r HoldRequest) validateKey() error {
 			return domain.Invalid("source", "a direct hold has no waitlist entry")
 		}
 		if strings.HasPrefix(k, waitlistKeyPrefix) {
-			// The promoter's namespace (A9): a guest mustn't collide with it.
+			// The promoter's namespace (§6.6): a guest mustn't collide with it.
 			return domain.Invalid("Idempotency-Key", "must not start with %q", waitlistKeyPrefix)
 		}
 	case domain.SourceWaitlist:

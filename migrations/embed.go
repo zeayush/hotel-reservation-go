@@ -20,7 +20,7 @@ import (
 var FS embed.FS
 
 func provider(db *sql.DB) (*goose.Provider, error) {
-	// A session-level advisory lock: three API replicas started together
+	// A session-level advisory lock: two API processes started together
 	// serialise instead of racing to apply the same version.
 	locker, err := lock.NewPostgresSessionLocker()
 	if err != nil {
