@@ -6,10 +6,12 @@ package inventory
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/clock"
+	"github.com/zeayush/hotel-reservation-go/internal/platform/logging"
 )
 
 // Limits on admin input.
@@ -34,12 +36,20 @@ type Option func(*Service)
 // WithOnGrow sets the GrowFunc PatchSlot calls when a slot grows.
 func WithOnGrow(fn GrowFunc) Option { return func(s *Service) { s.onGrow = fn } }
 
+// WithCache makes Availability read slot counts from c first (§8). Cache
+// errors are logged to log and answered from Postgres.
+func WithCache(c SlotCache, log *slog.Logger) Option {
+	return func(s *Service) { s.cache, s.log = c, log }
+}
+
 // Service is the inventory service.
 type Service struct {
 	store      Store
 	clock      clock.Clock
 	windowDays int
 	onGrow     GrowFunc
+	cache      SlotCache    // nil: Postgres only
+	log        *slog.Logger // set with cache
 }
 
 // New returns a Service whose window job keeps windowDays nights of slots
@@ -52,6 +62,9 @@ func New(s Store, c clock.Clock, windowDays int, opts ...Option) *Service {
 	svc := &Service{store: s, clock: c, windowDays: windowDays}
 	for _, o := range opts {
 		o(svc)
+	}
+	if svc.log == nil {
+		svc.log = slog.New(slog.DiscardHandler)
 	}
 	return svc
 }
@@ -186,7 +199,7 @@ func (s *Service) Availability(ctx context.Context, hotelID int64, checkIn, chec
 	if err != nil {
 		return Availability{}, fmt.Errorf("availability: %w", err)
 	}
-	slots, err := s.store.SlotsForHotel(ctx, hotelID, checkIn, checkOut)
+	slots, err := s.slots(ctx, hotelID, types, checkIn, checkOut)
 	if err != nil {
 		return Availability{}, fmt.Errorf("availability: %w", err)
 	}
@@ -195,6 +208,34 @@ func (s *Service) Availability(ctx context.Context, hotelID int64, checkIn, chec
 		return Availability{}, fmt.Errorf("availability: %w", err)
 	}
 	return compute(hotelID, checkIn, checkOut, rooms, types, slots, prices), nil
+}
+
+// slots reads the stay's slot counts: from the cache if every night is there,
+// else from Postgres, filling the cache. The cache can lag (§8): the hold
+// path checks Postgres again.
+func (s *Service) slots(ctx context.Context, hotelID int64, types []domain.RoomType, checkIn, checkOut domain.Date) ([]domain.Slot, error) {
+	if s.cache == nil {
+		return s.store.SlotsForHotel(ctx, hotelID, checkIn, checkOut)
+	}
+	ids := make([]int64, len(types))
+	for i, rt := range types {
+		ids[i] = rt.ID
+	}
+	cached, complete, err := s.cache.Slots(ctx, hotelID, ids, checkIn, checkOut)
+	switch {
+	case err != nil:
+		s.log.WarnContext(ctx, "inventory cache unavailable; reading Postgres", logging.Err(err))
+	case complete:
+		return cached, nil
+	}
+	slots, err := s.store.SlotsForHotel(ctx, hotelID, checkIn, checkOut)
+	if err != nil {
+		return nil, err
+	}
+	if fillErr := s.cache.Fill(ctx, slots); fillErr != nil {
+		s.log.WarnContext(ctx, "inventory cache fill failed", logging.Err(fillErr))
+	}
+	return slots, nil
 }
 
 func validateStay(checkIn, checkOut domain.Date, rooms int) error {

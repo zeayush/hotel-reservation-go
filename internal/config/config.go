@@ -62,6 +62,17 @@ type Config struct {
 	Booking  BookingConfig
 	Waitlist WaitlistConfig
 	Notify   NotifyConfig
+	Cache    CacheConfig
+}
+
+// CacheConfig configures the inventory cache and its CDC consumer (§8).
+type CacheConfig struct {
+	Enabled bool
+	TTL     time.Duration
+	// Stream is Debezium's Redis stream for room_inventory; Group the
+	// consumer group the API instances share.
+	Stream string
+	Group  string
 }
 
 // WaitlistConfig tunes the waitlist (§6.6).
@@ -140,6 +151,12 @@ func Load(getenv func(string) string) (Config, error) {
 		Waitlist: WaitlistConfig{
 			OfferTTL: r.dur("WAITLIST_OFFER_TTL", 30*time.Minute),
 		},
+		Cache: CacheConfig{
+			Enabled: r.bool("CACHE_ENABLED", true),
+			TTL:     r.dur("CACHE_TTL", 24*time.Hour),
+			Stream:  r.str("CDC_STREAM", "hotel.public.room_inventory"),
+			Group:   r.str("CDC_GROUP", "hotel-api"),
+		},
 		Notify: NotifyConfig{
 			Notifier:            strings.ToLower(r.str("NOTIFIER", NotifierLog)),
 			BaseURL:             r.str("NOTIFY_BASE_URL", ""),
@@ -183,6 +200,15 @@ func Load(getenv func(string) string) (Config, error) {
 		r.fail("WAITLIST_OFFER_TTL", "want 1m..24h, got %s", t)
 	}
 	validateNotify(r, c.Notify, c.Booking.HoldTTL)
+	if t := c.Cache.TTL; t < time.Minute || t > 7*24*time.Hour {
+		r.fail("CACHE_TTL", "want 1m..168h, got %s", t)
+	}
+	if c.Cache.Stream == "" {
+		r.fail("CDC_STREAM", "must not be empty")
+	}
+	if c.Cache.Group == "" {
+		r.fail("CDC_GROUP", "must not be empty")
+	}
 
 	if err := r.err(); err != nil {
 		return Config{}, fmt.Errorf("config:\n%w", err)

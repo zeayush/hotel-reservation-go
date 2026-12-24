@@ -1,6 +1,8 @@
 # The hotel stack's dependencies: Postgres and Redis. The API runs on the host
-# (make up-deps, then make run-api). Day 7 adds Debezium; Day 8 a second shard
-# database.
+# (make up-deps, then make run-api). Debezium (the "cdc" profile, make up-cdc)
+# streams room_inventory changes to Redis for the inventory cache (§8); it
+# needs the schema, so it starts after the first migration. Day 8 adds a
+# second shard database.
 #
 # Host ports avoid notification-system-go's (5432, 6379, 8080, ...), so both
 # stacks run side by side. Every port is published on 127.0.0.1 only.
@@ -9,6 +11,8 @@ name: hotel
 services:
   postgres:
     image: postgres:17
+    # Debezium reads the logical change stream (§8).
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_wal_senders=4", "-c", "max_replication_slots=4"]
     environment:
       POSTGRES_DB: hotel
       POSTGRES_USER: hotel
@@ -32,6 +36,20 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  debezium:
+    image: quay.io/debezium/server:3.0
+    profiles: ["cdc"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./debezium/shard0:/debezium/conf:ro
+    # No published port: 8080 is notification-system-go's, and nothing on the
+    # host calls Debezium.
+    restart: unless-stopped
 
 volumes:
   pgdata:

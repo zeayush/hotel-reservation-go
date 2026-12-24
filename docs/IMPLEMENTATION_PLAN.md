@@ -560,18 +560,22 @@ There's no template for REJECTED yet ([Later](#19-later)).
 
 This is the book's design (F21).
 
-- **Key.** `inv:{<hotel_id>}_<room_type_id>_<date>` (the book's `hotelID_roomTypeID_{date}`), a hash `{avail, version}`. `avail` = capacity − reserved. TTL 24h, refreshed on every write.
-- **Reads.** `GET /v1/hotels/{id}/availability` reads the stay's nights with one `HMGET` pipeline. A miss, or Redis down, reads Postgres and fills the cache.
-- **Writes come only from CDC.**
-  - Postgres runs with `wal_level=logical` and a publication on `room_inventory`.
-  - **Debezium Server** (one per shard database) reads the change stream and writes events to a Redis stream (`debezium.sink.type=redis`).
-  - The CDC consumer in the API reads the stream with a consumer group. For each event it applies the row's new values through a Lua script that writes only if the event's `version` is newer, so a stale or replayed event can't go backwards.
-  - It acknowledges the event after the write.
+- **Key.** `inv:{<hotel_id>}_<room_type_id>_<date>` (the book's `hotelID_roomTypeID_{date}`). The value is a hash `{inv, reserved, pct, version}`: the slot's `total_inventory`, `total_reserved`, `overbooking_pct` and `version`. The book stores `avail`; here `avail` = capacity − reserved is computed on read, because availability also shows each night's capacity. TTL 24h (`CACHE_TTL`), refreshed on every write.
+- **Reads.** `GET /v1/hotels/{id}/availability` reads the stay's nights for every room type of the hotel with one `HMGET` pipeline. If any night is missing, or Redis is down, it reads Postgres and fills the cache. A night with no slot isn't cached, so a stay that includes one always reads Postgres. Room types and prices always come from Postgres; only the counts are cached.
+- **One write path, one guard.** Every cache write, from CDC or from a fill, goes through a Lua script that writes only if the new `version` is higher than the cached one. A stale or replayed event, or a fill that read Postgres before the latest change, can't go backwards.
+- **Writes come from CDC.**
+  - Postgres runs with `wal_level=logical`. Debezium creates the publication on `room_inventory` (`publication.autocreate.mode=filtered`) and its replication slot (`hotel_shard0`; slot names are per Postgres cluster, so each shard gets its own).
+  - **Debezium Server** (`quay.io/debezium/server`, config in `deploy/debezium/` mounted at `/debezium/conf`, one instance per shard database) reads the change stream and writes events to the Redis stream `hotel.public.room_inventory` (`debezium.sink.type=redis`, `message.format=extended`: each entry has `key` and `value` fields). Its offsets live in Redis, under one key per shard. It takes no initial snapshot (`snapshot.mode=no_data`): fills cover rows that haven't changed since.
+  - The **CDC consumer** in the API reads the stream with the consumer group `hotel-api`, created from the start of the stream. On start it re-reads its own unacknowledged entries, then new ones. Every 30s it claims entries another consumer left unacknowledged for over a minute (`XAUTOCLAIM`).
+  - Events: create, update and snapshot rows are written through the guard; a delete removes the key. A `DATE` arrives as days since 1970-01-01. An event it can't parse is logged and acknowledged, so it can't block the stream.
+  - It acknowledges and deletes each entry after the write (`XACK` + `XDEL`), which keeps the stream short.
+- **`CACHE_ENABLED=false`** reads Postgres only and runs no consumer. Run it that way without Debezium: otherwise filled entries never change until `CACHE_TTL`.
 - **The booking path never trusts the cache.** It reads and updates Postgres (§5). The book accepts that the cache may lag, as long as the database makes the final check. A guest can see "1 left" and get SOLD_OUT.
 - **Tests.**
-  - Replaying an old event doesn't change the cache.
-  - A booking appears in the cache within 2s with Debezium running (integration, compose).
-  - Availability still works with Redis down.
+  - The guard (real Redis): an older version, or the same version, doesn't change the cache.
+  - The consumer (real Redis, events written to the stream by the test, as Debezium would): an update lands, a replayed old event doesn't win, a delete removes the key, a bad event is acknowledged and skipped.
+  - Availability: a hit doesn't read slots from Postgres; a miss reads them and fills; Redis down still answers from Postgres.
+  - End to end (`make test-cdc`, against `make up-deps` with Debezium running): a slot change appears in the cache within 2s.
 
 ---
 
@@ -667,7 +671,7 @@ INVENTORY_WINDOW_DAYS=730     ARCHIVE_AFTER=8760h
 NOTIFIER=log|http  NOTIFY_BASE_URL=  NOTIFY_API_KEY=
 PUBLIC_URL=http://localhost:8081   # base of the pay and offer links in notifications
 CHECKIN_REMINDER_LEAD=24h  HOLD_REMINDER_LEAD=2m   # 0 = don't send that reminder
-CACHE_ENABLED=true  CACHE_TTL=24h  CDC_STREAM=hotel.public.room_inventory
+CACHE_ENABLED=true  CACHE_TTL=24h  CDC_STREAM=hotel.public.room_inventory  CDC_GROUP=hotel-api
 ```
 
 Removed: `BOOKING_STRATEGY`, `NAIVE_DELAY`, `LOCK_TX_GUARD`, `ROLE`, `PAYMENT_PROVIDER` and the Razorpay keys (the fake is the only provider).
@@ -728,7 +732,7 @@ Postgres 17 and Redis 7.4 run in testcontainers: one container per package, and 
 
 ## 13. Demo
 
-`make up-deps` starts Postgres and Redis (plus Debezium from Day 7). `make run-api` runs the API on `:8081`.
+`make up-deps` starts Postgres (with `wal_level=logical`) and Redis. `make up-cdc` starts Debezium once the schema exists (`make migrate`, or one `make run-api`); it is a separate compose profile because Debezium fails on a missing `room_inventory`. `make run-api` runs the API on `:8081`.
 
 `cmd/racer` (F25):
 1. Seeds hotel "Demo Inn" through the admin API. Overbooking defaults to 0, so the room count is the answer.
@@ -771,8 +775,8 @@ Days 1–3 are built and pushed. Their code still has the removed features and t
 | 3 ✅ | Invariant check, concurrency tests, racer | Built (`5859300`) |
 | 4 ✍ (`767befc`) | **Remove and rework:** delete the breaker, metrics, the strategy switch and naive path, the chaos pause and tx guard, nginx, the replicas and `X-Served-By`; simplify the lock (no Held/Extend). **Book model:** the statuses, overbooking, `hotel_id` on inventory, rates, rooms, CRUD for hotels, room types and rooms with soft delete, the inventory window job. Update the tests and the racer. | Every Day 1–3 test passes on the new model; availability shows per-date prices and overbooking capacity; `make demo` and `make demo-storm` pass |
 | 5 ✍ (`b10eab4`) | `payment` (provider interface, fake provider, dev fake-checkout endpoint), the pay flow, REJECTED, expiry (N1), late payment refund (N4), cancel, refund policies, refund retry (N5), staff cancel | All the payment, cancel and refund flow tests in §12 pass |
-| 6 ✍ | `notify` (HTTP via `pkg/client`, Log, Recording), the notifications table and reminder job, `waitlist` (join, leave, promote, offer in the hold transaction) | The waitlist chain test passes; with `NOTIFIER=http`, the offer email arrives in notification-system-go's Mailpit |
-| **7** | Redis inventory cache, Debezium Server in compose, the CDC consumer | A booking shows in cached availability within 2s; availability works with Redis down |
+| 6 ✍ (`e24ca86`) | `notify` (HTTP via `pkg/client`, Log, Recording), the notifications table and reminder job, `waitlist` (join, leave, promote, offer in the hold transaction) | The waitlist chain test passes; with `NOTIFIER=http`, the offer email arrives in notification-system-go's Mailpit |
+| 7 ✍ | Redis inventory cache, Debezium Server in compose, the CDC consumer | A booking shows in cached availability within 2s; availability works with Redis down |
 | **8** | Sharding: router, ID scheme, `api shards init`, scatter-gather guest list, per-shard jobs, invariant check and Debezium; compose with 2 shard databases | The sharding test passes; `make demo-storm` against 2 shards passes |
 | **9** | Archive job, README with the architecture diagram, the blog post, a final stress-test run | Repo ready to make public; blog drafted |
 

@@ -18,6 +18,10 @@ help: ## List targets
 up-deps: ## Start Postgres and Redis (the API runs on the host: make run-api)
 	$(COMPOSE) up -d --wait
 
+.PHONY: up-cdc
+up-cdc: ## Start Debezium for the inventory cache (after make migrate, or one make run-api)
+	$(COMPOSE) --profile cdc up -d debezium
+
 .PHONY: up
 up: up-deps ## Alias of up-deps
 
@@ -31,7 +35,7 @@ demo-storm: ## 500 guests, 10 rooms: exactly 10 win (needs make up-deps and make
 
 .PHONY: down
 down: ## Stop the stack (keeps volumes)
-	$(COMPOSE) down
+	$(COMPOSE) --profile cdc down
 
 .PHONY: logs
 logs: ## Follow the stack's logs
@@ -56,6 +60,10 @@ test: ## All tests, including integration tests (needs Docker)
 .PHONY: test-unit
 test-unit: ## Unit tests only (integration tests skip under -short)
 	go test -short $(GO_TEST_FLAGS) ./...
+
+.PHONY: test-cdc
+test-cdc: ## End to end: a slot change reaches the cache within 2s (needs make up-deps and make up-cdc)
+	go test -tags cdc -count=1 -v ./internal/cache/cdccheck/
 
 .PHONY: lint
 lint: ## golangci-lint v2

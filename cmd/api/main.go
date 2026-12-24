@@ -26,6 +26,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/zeayush/hotel-reservation-go/internal/booking"
+	"github.com/zeayush/hotel-reservation-go/internal/cache"
 	"github.com/zeayush/hotel-reservation-go/internal/catalog"
 	"github.com/zeayush/hotel-reservation-go/internal/config"
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
@@ -132,12 +133,21 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// and the promoter holds through booking. wl is set before any request or
 	// job can release rooms.
 	var wl *waitlist.Service
-	inv := inventory.New(store, clk, cfg.InventoryWindowDays,
+	invOpts := []inventory.Option{
 		inventory.WithOnGrow(func(ctx context.Context, rt int64, from, to domain.Date) {
 			if _, err := wl.Promote(ctx, rt, from, to); err != nil {
 				log.WarnContext(ctx, "promoter after slot grew failed; the waitlist job will retry", logging.Err(err))
 			}
-		}))
+		}),
+	}
+	var slotCache *cache.Cache
+	if cfg.Cache.Enabled {
+		slotCache = cache.New(rdb, cfg.Cache.TTL)
+		invOpts = append(invOpts, inventory.WithCache(slotCache, log))
+	} else {
+		log.Info("inventory cache disabled (CACHE_ENABLED=false): availability reads Postgres")
+	}
+	inv := inventory.New(store, clk, cfg.InventoryWindowDays, invOpts...)
 
 	// The fake is the only provider (§6.2): in memory, lost on restart.
 	payments := payment.NewFake()
@@ -222,6 +232,13 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}
 		return err
 	})
+	if slotCache != nil {
+		name := consumerName()
+		consumer := cache.NewConsumer(rdb, slotCache, cfg.Cache.Stream, cfg.Cache.Group, name, log)
+		log.Info("cdc consumer starting", slog.String("stream", cfg.Cache.Stream),
+			slog.String("group", cfg.Cache.Group), slog.String("consumer", name))
+		jobs.Go(func() { _ = consumer.Run(jobCtx) })
+	}
 	every("reminders", remindersEvery, func(ctx context.Context) error {
 		res, err := sender.Run(ctx)
 		if res != (reminders.Result{}) {
@@ -255,6 +272,16 @@ type waitlistStore struct{ *postgres.Store }
 
 func (s waitlistStore) WithTx(ctx context.Context, fn func(waitlist.Tx) error) error {
 	return s.Store.WithTx(ctx, func(tx *postgres.Tx) error { return fn(tx) })
+}
+
+// consumerName names this process in the CDC consumer group: the host, so a
+// restart picks up its own unacknowledged entries.
+func consumerName() string {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		return "api-" + strconv.Itoa(os.Getpid())
+	}
+	return host
 }
 
 // newNotifier picks NOTIFIER's notify.Notifier.

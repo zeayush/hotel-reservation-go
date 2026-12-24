@@ -116,6 +116,9 @@ func TestLoad_WaitlistAndNotify(t *testing.T) {
 		n.CheckinReminderLead != 24*time.Hour || n.HoldReminderLead != 2*time.Minute {
 		t.Errorf("defaults: waitlist %+v, notify %+v", c.Waitlist, n)
 	}
+	if k := c.Cache; !k.Enabled || k.TTL != 24*time.Hour || k.Stream != "hotel.public.room_inventory" || k.Group != "hotel-api" {
+		t.Errorf("cache defaults = %+v", k)
+	}
 
 	tests := []struct {
 		name string
@@ -131,6 +134,8 @@ func TestLoad_WaitlistAndNotify(t *testing.T) {
 		{"offer too short", map[string]string{"WAITLIST_OFFER_TTL": "10s"}, "WAITLIST_OFFER_TTL"},
 		{"no reminders", map[string]string{"CHECKIN_REMINDER_LEAD": "0s", "HOLD_REMINDER_LEAD": "0s"}, ""},
 		{"hold lead past ttl", map[string]string{"HOLD_REMINDER_LEAD": "10m"}, "HOLD_REMINDER_LEAD"},
+		{"cache off", map[string]string{"CACHE_ENABLED": "false"}, ""},
+		{"cache ttl too short", map[string]string{"CACHE_TTL": "1s"}, "CACHE_TTL"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

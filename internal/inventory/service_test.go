@@ -23,6 +23,7 @@ type fakeStore struct {
 
 	windowNow  time.Time // what FillWindow was given
 	windowDays int
+	slotReads  int // SlotsForHotel calls
 }
 
 func (f *fakeStore) Hotel(_ context.Context, id int64) (domain.Hotel, error) {
@@ -61,6 +62,7 @@ func (f *fakeStore) PatchSlot(context.Context, int64, domain.Date, int) (int, er
 }
 
 func (f *fakeStore) SlotsForHotel(context.Context, int64, domain.Date, domain.Date) ([]domain.Slot, error) {
+	f.slotReads++
 	return f.slots, nil
 }
 
@@ -288,4 +290,62 @@ func TestAvailability_Validation(t *testing.T) {
 			t.Errorf("%s→%s ×%d: got %v, want a validation error on %s", tt.in, tt.out, tt.rooms, err, tt.field)
 		}
 	}
+}
+
+// fakeCache answers from slots if complete, and records fills.
+type fakeCache struct {
+	slots    []domain.Slot
+	complete bool
+	err      error
+	filled   []domain.Slot
+}
+
+func (c *fakeCache) Slots(context.Context, int64, []int64, domain.Date, domain.Date) ([]domain.Slot, bool, error) {
+	return c.slots, c.complete, c.err
+}
+
+func (c *fakeCache) Fill(_ context.Context, slots []domain.Slot) error {
+	c.filled = append(c.filled, slots...)
+	return nil
+}
+
+func TestAvailability_Cache(t *testing.T) {
+	t.Parallel()
+	d := domain.NewDate(2026, 12, 24)
+	db := []domain.Slot{{HotelID: 7, RoomTypeID: 42, Date: d, TotalInventory: 3, TotalReserved: 1, Version: 4}}
+	cached := []domain.Slot{{HotelID: 7, RoomTypeID: 42, Date: d, TotalInventory: 3, TotalReserved: 3, Version: 5}}
+	newStore := func() *fakeStore {
+		return &fakeStore{
+			hotels:    map[int64]domain.Hotel{7: {ID: 7}},
+			roomTypes: []domain.RoomType{{ID: 42, HotelID: 7, PricePaise: 100}},
+			slots:     db,
+		}
+	}
+	avail := func(t *testing.T, f *fakeStore, c *fakeCache) int {
+		t.Helper()
+		a, err := New(f, clock.NewManual(t0), DefaultWindowDays, WithCache(c, nil)).Availability(t.Context(), 7, d, d.AddDays(1), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.RoomTypes[0].Available
+	}
+
+	t.Run("hit", func(t *testing.T) {
+		f, c := newStore(), &fakeCache{slots: cached, complete: true}
+		if got := avail(t, f, c); got != 0 || f.slotReads != 0 || len(c.filled) != 0 {
+			t.Errorf("available %d, %d Postgres reads, %d fills; want the cache's 0, no reads", got, f.slotReads, len(c.filled))
+		}
+	})
+	t.Run("miss fills", func(t *testing.T) {
+		f, c := newStore(), &fakeCache{}
+		if got := avail(t, f, c); got != 2 || f.slotReads != 1 || len(c.filled) != 1 || c.filled[0].Version != 4 {
+			t.Errorf("available %d, %d reads, filled %+v; want Postgres's 2, then a fill", got, f.slotReads, c.filled)
+		}
+	})
+	t.Run("redis down", func(t *testing.T) {
+		f, c := newStore(), &fakeCache{err: errors.New("dial tcp: connection refused")}
+		if got := avail(t, f, c); got != 2 || f.slotReads != 1 {
+			t.Errorf("available %d, %d reads; want Postgres's answer", got, f.slotReads)
+		}
+	})
 }
