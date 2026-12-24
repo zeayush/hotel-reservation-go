@@ -1,7 +1,8 @@
 // Command api serves the hotel reservation REST API.
 //
 //	api                     serve HTTP (HTTP_ADDR) and run the background jobs
-//	api migrate up|down|status
+//	api migrate up|down|status   on every shard (SHARD_URLS)
+//	api shards init         set up every shard's id sequences (§9)
 //	api healthcheck         GET /healthz on this host; exit 0 if 200 (distroless
 //	                        has no curl, so compose healthchecks run this)
 package main
@@ -27,11 +28,8 @@ import (
 
 	"github.com/zeayush/hotel-reservation-go/internal/booking"
 	"github.com/zeayush/hotel-reservation-go/internal/cache"
-	"github.com/zeayush/hotel-reservation-go/internal/catalog"
 	"github.com/zeayush/hotel-reservation-go/internal/config"
-	"github.com/zeayush/hotel-reservation-go/internal/domain"
 	"github.com/zeayush/hotel-reservation-go/internal/httpapi"
-	"github.com/zeayush/hotel-reservation-go/internal/inventory"
 	"github.com/zeayush/hotel-reservation-go/internal/lock"
 	"github.com/zeayush/hotel-reservation-go/internal/notify"
 	"github.com/zeayush/hotel-reservation-go/internal/payment"
@@ -39,11 +37,10 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/platform/ids"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/logging"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/run"
-	"github.com/zeayush/hotel-reservation-go/internal/rates"
 	"github.com/zeayush/hotel-reservation-go/internal/refund"
 	"github.com/zeayush/hotel-reservation-go/internal/reminders"
+	"github.com/zeayush/hotel-reservation-go/internal/sharded"
 	"github.com/zeayush/hotel-reservation-go/internal/store/postgres"
-	"github.com/zeayush/hotel-reservation-go/internal/waitlist"
 	"github.com/zeayush/hotel-reservation-go/migrations"
 )
 
@@ -59,12 +56,15 @@ const (
 
 const usage = `usage:
   api                          serve HTTP
-  api migrate up|down|status   manage the schema
+  api migrate up|down|status   manage the schema, on every shard
+  api shards init              set up the id sequences of every shard (after migrate up)
   api healthcheck              probe /healthz on this host`
 
-func main() { os.Exit(run(os.Args[1:])) }
+func main() { os.Exit(runMain(os.Args[1:])) }
 
-func run(args []string) int {
+// runMain is main with an exit code. It isn't called run: that name is the
+// imported platform/run package.
+func runMain(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -86,6 +86,8 @@ func run(args []string) int {
 		err = serve(ctx, cfg, log)
 	case args[0] == "migrate" && len(args) == 2:
 		err = migrate(ctx, cfg, log, args[1])
+	case args[0] == "shards" && len(args) == 2 && args[1] == "init":
+		err = shardsInit(ctx, cfg, log)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		return exitUsage
@@ -107,13 +109,28 @@ const (
 )
 
 func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
-	log.Info("starting api", slog.String("version", version))
+	n := len(cfg.PG.Shards)
+	log.Info("starting api", slog.String("version", version), slog.Int("shards", n))
 
-	pool, err := openPool(ctx, cfg.PG, true)
-	if err != nil {
-		return err
+	stores := make([]*postgres.Store, n)
+	var pools []*pgxpool.Pool
+	defer func() {
+		for _, p := range pools {
+			p.Close()
+		}
+	}()
+	for k, url := range cfg.PG.Shards {
+		pool, err := openPool(ctx, url, cfg.PG, true)
+		if err != nil {
+			return fmt.Errorf("shard %d: %w", k, err)
+		}
+		pools = append(pools, pool)
+		stores[k] = postgres.New(pool)
+		// With N > 1 an id names its shard only if `api shards init` ran.
+		if err := stores[k].CheckShard(ctx, k, n); err != nil {
+			return fmt.Errorf("%w (run: api shards init)", err)
+		}
 	}
-	defer pool.Close()
 
 	rdb, err := openRedis(ctx, cfg.Redis, log)
 	if err != nil {
@@ -127,39 +144,17 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 
 	clk := clock.Real{}
-	store := postgres.New(pool)
-
-	// booking and the waitlist need each other: a release runs the promoter,
-	// and the promoter holds through booking. wl is set before any request or
-	// job can release rooms.
-	var wl *waitlist.Service
-	invOpts := []inventory.Option{
-		inventory.WithOnGrow(func(ctx context.Context, rt int64, from, to domain.Date) {
-			if _, err := wl.Promote(ctx, rt, from, to); err != nil {
-				log.WarnContext(ctx, "promoter after slot grew failed; the waitlist job will retry", logging.Err(err))
-			}
-		}),
-	}
-	var slotCache *cache.Cache
-	if cfg.Cache.Enabled {
-		slotCache = cache.New(rdb, cfg.Cache.TTL)
-		invOpts = append(invOpts, inventory.WithCache(slotCache, log))
-	} else {
-		log.Info("inventory cache disabled (CACHE_ENABLED=false): availability reads Postgres")
-	}
-	inv := inventory.New(store, clk, cfg.InventoryWindowDays, invOpts...)
-
 	// The fake is the only provider (§6.2): in memory, lost on restart.
 	payments := payment.NewFake()
 	policies := refund.DefaultRegistry()
-	bookings := booking.New(booking.Deps{
-		Store:    bookingStore{store},
+	common := sharded.Common{
+		Clock:    clk,
+		IDs:      ids.V7{},
 		Locker:   lock.NewRedis(rdb, clk),
 		Payments: payments,
 		Policies: policies,
-		Clock:    clk,
-		IDs:      ids.V7{},
-		Config: booking.Config{
+		Notifier: notifier,
+		Booking: booking.Config{
 			LockTTL:              cfg.Booking.LockTTL,
 			LockWait:             cfg.Booking.LockWait,
 			HoldTTL:              cfg.Booking.HoldTTL,
@@ -169,18 +164,22 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			CheckinReminderLead:  cfg.Notify.CheckinReminderLead,
 			HoldReminderLead:     cfg.Notify.HoldReminderLead,
 		},
-		Log:       log,
-		OnRelease: func(ctx context.Context, r domain.Reservation) { wl.AfterRelease(ctx, r) },
-	})
-	wl = waitlist.New(waitlist.Deps{
-		Store:    waitlistStore{store},
-		Booking:  bookings,
-		Clock:    clk,
-		IDs:      ids.V7{},
-		OfferTTL: cfg.Waitlist.OfferTTL,
-		Log:      log,
-	})
-	sender := reminders.New(store, notifier, clk, log)
+		OfferTTL:   cfg.Waitlist.OfferTTL,
+		WindowDays: cfg.InventoryWindowDays,
+		Log:        log,
+	}
+	var slotCache *cache.Cache
+	if cfg.Cache.Enabled {
+		slotCache = cache.New(rdb, cfg.Cache.TTL)
+		common.Cache = slotCache // set only when enabled: a nil *Cache in the interface would not be nil
+	} else {
+		log.Info("inventory cache disabled (CACHE_ENABLED=false): availability reads Postgres")
+	}
+	shards := make([]*sharded.Shard, n)
+	for k, st := range stores {
+		shards[k] = sharded.NewShard(k, n, st, common)
+	}
+	set := sharded.New(shards)
 
 	var fakeCheckout httpapi.FakeCheckoutFunc
 	if cfg.DevEndpoints {
@@ -191,47 +190,30 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Log:            log,
 		Clock:          clk,
 		IDs:            ids.V7{},
-		Catalog:        catalog.New(store, clk, policies),
-		Rates:          rates.New(store),
-		Inventory:      inv,
-		Booking:        bookings,
-		Waitlist:       wl,
-		PingPostgres:   store.Ping,
+		Catalog:        set.Catalog,
+		Rates:          set.Rates,
+		Inventory:      set.Inventory,
+		Booking:        set.Booking,
+		Waitlist:       set.Waitlist,
+		PingPostgres:   pingAll(stores),
 		PingRedis:      func(ctx context.Context) error { return rdb.Ping(ctx).Err() },
 		FakeCheckout:   fakeCheckout,
 		AdminKey:       cfg.AdminAPIKey.Reveal(),
 		RequestTimeout: cfg.RequestTimeout,
 	})
 
-	// The background jobs (§7) live as long as the server. They stop when it
-	// has drained, so nothing they do races the shutdown of the pool.
+	// The background jobs (§7) live as long as the server, one of each per
+	// shard (§9). They stop when it has drained, so nothing they do races the
+	// shutdown of the pools.
 	jobCtx, stopJobs := context.WithCancel(context.WithoutCancel(ctx))
 	var jobs sync.WaitGroup
 	defer func() {
 		stopJobs()
 		jobs.Wait()
 	}()
-	every := func(name string, interval time.Duration, fn func(context.Context) error) {
-		jobs.Go(func() { _ = run.Every(jobCtx, name, interval, log, fn) })
+	for _, sh := range set.Shards() {
+		startJobs(jobCtx, &jobs, sh, n, cfg, log)
 	}
-	every("expiry", expiryEvery, func(ctx context.Context) error {
-		_, err := bookings.ExpireHolds(ctx) // each expiry is logged
-		return err
-	})
-	every("refunds", refundsEvery, func(ctx context.Context) error {
-		n, err := bookings.RetryRefunds(ctx)
-		if n > 0 {
-			log.Info("owed refunds settled", slog.Int("count", n))
-		}
-		return err
-	})
-	every("inventory_window", inventoryWindowEvery, func(ctx context.Context) error {
-		n, err := inv.FillWindow(ctx)
-		if n > 0 {
-			log.Info("inventory window filled", slog.Int64("slots", n), slog.Int("days", cfg.InventoryWindowDays))
-		}
-		return err
-	})
 	if slotCache != nil {
 		name := consumerName()
 		consumer := cache.NewConsumer(rdb, slotCache, cfg.Cache.Stream, cfg.Cache.Group, name, log)
@@ -239,8 +221,39 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			slog.String("group", cfg.Cache.Group), slog.String("consumer", name))
 		jobs.Go(func() { _ = consumer.Run(jobCtx) })
 	}
+
+	return srv.Run(ctx, cfg.HTTPAddr, cfg.ShutdownDrain)
+}
+
+// startJobs runs shard sh's jobs (§7). With one shard the names are plain.
+func startJobs(ctx context.Context, jobs *sync.WaitGroup, sh *sharded.Shard, n int, cfg config.Config, log *slog.Logger) {
+	log = log.With(slog.Int("shard", sh.Index))
+	every := func(name string, interval time.Duration, fn func(context.Context) error) {
+		if n > 1 {
+			name = fmt.Sprintf("%s/shard%d", name, sh.Index)
+		}
+		jobs.Go(func() { _ = run.Every(ctx, name, interval, log, fn) })
+	}
+	every("expiry", expiryEvery, func(ctx context.Context) error {
+		_, err := sh.Booking.ExpireHolds(ctx) // each expiry is logged
+		return err
+	})
+	every("refunds", refundsEvery, func(ctx context.Context) error {
+		n, err := sh.Booking.RetryRefunds(ctx)
+		if n > 0 {
+			log.Info("owed refunds settled", slog.Int("count", n))
+		}
+		return err
+	})
+	every("inventory_window", inventoryWindowEvery, func(ctx context.Context) error {
+		n, err := sh.Inventory.FillWindow(ctx)
+		if n > 0 {
+			log.Info("inventory window filled", slog.Int64("slots", n), slog.Int("days", cfg.InventoryWindowDays))
+		}
+		return err
+	})
 	every("reminders", remindersEvery, func(ctx context.Context) error {
-		res, err := sender.Run(ctx)
+		res, err := sh.Reminders.Run(ctx)
 		if res != (reminders.Result{}) {
 			log.Info("notifications", slog.Int("sent", res.Sent), slog.Int("skipped", res.Skipped),
 				slog.Int("failed", res.Failed), slog.Int("retrying", res.Retrying))
@@ -248,30 +261,24 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	})
 	every("waitlist", waitlistEvery, func(ctx context.Context) error {
-		n, err := wl.PromoteAll(ctx)
+		n, err := sh.Waitlist.PromoteAll(ctx)
 		if n > 0 {
 			log.Info("waitlist offers made", slog.Int("count", n))
 		}
 		return err
 	})
-
-	return srv.Run(ctx, cfg.HTTPAddr, cfg.ShutdownDrain)
 }
 
-// bookingStore adapts *postgres.Store to booking.Store. Go can't pass a
-// func(booking.Tx) where func(*postgres.Tx) is expected, so WithTx is wrapped;
-// every other method is promoted.
-type bookingStore struct{ *postgres.Store }
-
-func (s bookingStore) WithTx(ctx context.Context, fn func(booking.Tx) error) error {
-	return s.Store.WithTx(ctx, func(tx *postgres.Tx) error { return fn(tx) })
-}
-
-// waitlistStore adapts *postgres.Store to waitlist.Store, as bookingStore does.
-type waitlistStore struct{ *postgres.Store }
-
-func (s waitlistStore) WithTx(ctx context.Context, fn func(waitlist.Tx) error) error {
-	return s.Store.WithTx(ctx, func(tx *postgres.Tx) error { return fn(tx) })
+// pingAll is /readyz's Postgres check: every shard must answer.
+func pingAll(stores []*postgres.Store) httpapi.PingFunc {
+	return func(ctx context.Context) error {
+		for k, st := range stores {
+			if err := st.Ping(ctx); err != nil {
+				return fmt.Errorf("shard %d: %w", k, err)
+			}
+		}
+		return nil
+	}
 }
 
 // consumerName names this process in the CDC consumer group: the host, so a
@@ -301,11 +308,11 @@ func newNotifier(c config.NotifyConfig, log *slog.Logger) (notify.Notifier, erro
 // openPool connects to Postgres and pings it. withStatementTimeout sets the
 // server-side statement_timeout on every connection; migrations run without
 // it, since a future index build may legitimately take longer.
-func openPool(ctx context.Context, c config.PGConfig, withStatementTimeout bool) (*pgxpool.Pool, error) {
-	pc, err := pgxpool.ParseConfig(c.URL.Reveal())
+func openPool(ctx context.Context, url config.Secret, c config.PGConfig, withStatementTimeout bool) (*pgxpool.Pool, error) {
+	pc, err := pgxpool.ParseConfig(url.Reveal())
 	if err != nil {
 		// pgx redacts the password in parse errors.
-		return nil, fmt.Errorf("parse DATABASE_URL: %w", err)
+		return nil, fmt.Errorf("parse database URL: %w", err)
 	}
 	pc.MaxConns = c.MaxConns
 	if withStatementTimeout && c.StatementTimeout > 0 {
@@ -347,8 +354,18 @@ func openRedis(ctx context.Context, c config.RedisConfig, log *slog.Logger) (*re
 	return rdb, nil
 }
 
+// migrate runs cmd on every shard (§9), in shard order.
 func migrate(ctx context.Context, cfg config.Config, log *slog.Logger, cmd string) error {
-	pool, err := openPool(ctx, cfg.PG, false)
+	for k, url := range cfg.PG.Shards {
+		if err := migrateShard(ctx, url, cfg.PG, log.With(slog.Int("shard", k)), cmd); err != nil {
+			return fmt.Errorf("shard %d: %w", k, err)
+		}
+	}
+	return nil
+}
+
+func migrateShard(ctx context.Context, url config.Secret, c config.PGConfig, log *slog.Logger, cmd string) error {
+	pool, err := openPool(ctx, url, c, false)
 	if err != nil {
 		return err
 	}
@@ -385,6 +402,25 @@ func migrate(ctx context.Context, cfg config.Config, log *slog.Logger, cmd strin
 		fmt.Println(v)
 	default:
 		return fmt.Errorf("migrate: unknown command %q (want up, down or status)", cmd)
+	}
+	return nil
+}
+
+// shardsInit sets up every shard's id sequences (§9): on shard k of N they
+// yield only ids with id % N = k. Run it after migrate up; it is idempotent.
+func shardsInit(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	n := len(cfg.PG.Shards)
+	for k, url := range cfg.PG.Shards {
+		pool, err := openPool(ctx, url, cfg.PG, false)
+		if err != nil {
+			return fmt.Errorf("shard %d: %w", k, err)
+		}
+		err = postgres.New(pool).InitShard(ctx, k, n)
+		pool.Close()
+		if err != nil {
+			return err
+		}
+		log.Info("shard ready", slog.Int("shard", k), slog.Int("of", n))
 	}
 	return nil
 }

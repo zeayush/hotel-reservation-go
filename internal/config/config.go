@@ -109,10 +109,15 @@ type BookingConfig struct {
 	OptimisticMaxRetries int
 }
 
-// PGConfig configures the Postgres pool.
+// MaxShards bounds SHARD_URLS.
+const MaxShards = 64
+
+// PGConfig configures the Postgres pools, one per shard (§9).
 type PGConfig struct {
-	URL              Secret // contains the password
-	MaxConns         int32
+	URL Secret // DATABASE_URL: shard 0; contains the password
+	// Shards is SHARD_URLS in shard order, or just URL. Shards[0] = URL.
+	Shards           []Secret
+	MaxConns         int32 // per shard
 	StatementTimeout time.Duration
 }
 
@@ -189,6 +194,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if c.PG.StatementTimeout < 0 {
 		r.fail("DB_STATEMENT_TIMEOUT", "must not be negative (0 = no limit)")
 	}
+	c.PG.Shards = shardURLs(r, c.PG.URL)
 	if k := c.AdminAPIKey.Reveal(); k != "" && len(k) < 16 {
 		r.fail("ADMIN_API_KEY", "must be at least 16 characters")
 	}
@@ -232,6 +238,32 @@ func validateBooking(r *reader, b BookingConfig) {
 	if n := b.OptimisticMaxRetries; n < 1 || n > 20 {
 		r.fail("OPTIMISTIC_MAX_RETRIES", "want 1..20, got %d", n)
 	}
+}
+
+// shardURLs reads SHARD_URLS: comma-separated, shard 0 first, which must be
+// DATABASE_URL. Unset, the one shard is DATABASE_URL.
+func shardURLs(r *reader, shard0 Secret) []Secret {
+	raw := strings.TrimSpace(r.str("SHARD_URLS", ""))
+	if raw == "" {
+		return []Secret{shard0}
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]Secret, 0, len(parts))
+	for i, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			r.fail("SHARD_URLS", "shard %d is empty", i)
+			continue
+		}
+		out = append(out, Secret(p))
+	}
+	switch {
+	case len(out) > MaxShards:
+		r.fail("SHARD_URLS", "at most %d shards, got %d", MaxShards, len(out))
+	case len(out) > 0 && shard0 != "" && out[0] != shard0:
+		r.fail("SHARD_URLS", "shard 0 must be DATABASE_URL")
+	}
+	return out
 }
 
 func validateNotify(r *reader, n NotifyConfig, holdTTL time.Duration) {

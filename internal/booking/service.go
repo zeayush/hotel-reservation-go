@@ -71,8 +71,8 @@ const optimisticBackoff = 10 * time.Millisecond
 // currency is the only one supported.
 const currency = "INR"
 
-// listLimit caps GET /v1/reservations.
-const listLimit = 50
+// ListLimit caps GET /v1/reservations; a sharded list merges to it too.
+const ListLimit = 50
 
 // Deps are the Service's collaborators. Store, Locker, Payments and Policies
 // are required.
@@ -141,7 +141,7 @@ func (s *Service) Get(ctx context.Context, guestID string, id uuid.UUID) (domain
 
 // List returns the guest's most recent reservations, newest first.
 func (s *Service) List(ctx context.Context, guestID string) ([]domain.Reservation, error) {
-	return s.store.ReservationsForGuest(ctx, guestID, listLimit)
+	return s.store.ReservationsForGuest(ctx, guestID, ListLimit)
 }
 
 // release frees the lease even if ctx is done. A lease that had expired is

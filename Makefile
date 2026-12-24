@@ -19,8 +19,8 @@ up-deps: ## Start Postgres and Redis (the API runs on the host: make run-api)
 	$(COMPOSE) up -d --wait
 
 .PHONY: up-cdc
-up-cdc: ## Start Debezium for the inventory cache (after make migrate, or one make run-api)
-	$(COMPOSE) --profile cdc up -d debezium
+up-cdc: ## Start Debezium for the inventory cache (after make migrate)
+	$(COMPOSE) --profile cdc up -d debezium $(if $(findstring hotel_shard1,$(SHARD_URLS)),debezium-shard1)
 
 .PHONY: up
 up: up-deps ## Alias of up-deps
@@ -42,8 +42,9 @@ logs: ## Follow the stack's logs
 	$(COMPOSE) logs -f
 
 .PHONY: migrate
-migrate: ## Apply migrations against $$DATABASE_URL
+migrate: ## Migrate every shard ($$SHARD_URLS, or $$DATABASE_URL) and set up their id sequences
 	go run ./cmd/api migrate up
+	go run ./cmd/api shards init
 
 .PHONY: run-api
 run-api: ## Run the API with .env loaded

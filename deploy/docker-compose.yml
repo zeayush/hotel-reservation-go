@@ -1,8 +1,11 @@
 # The hotel stack's dependencies: Postgres and Redis. The API runs on the host
 # (make up-deps, then make run-api). Debezium (the "cdc" profile, make up-cdc)
 # streams room_inventory changes to Redis for the inventory cache (§8); it
-# needs the schema, so it starts after the first migration. Day 8 adds a
-# second shard database.
+# needs the schema, so it starts after make migrate.
+#
+# Two shard databases (§9) in the one Postgres: hotel (shard 0) and
+# hotel_shard1, created by postgres/init on a fresh volume. SHARD_URLS in .env
+# picks how many the API uses; each has its own Debezium.
 #
 # Host ports avoid notification-system-go's (5432, 6379, 8080, ...), so both
 # stacks run side by side. Every port is published on 127.0.0.1 only.
@@ -21,6 +24,7 @@ services:
       - "127.0.0.1:5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U hotel -d hotel"]
       interval: 2s
@@ -49,6 +53,18 @@ services:
       - ./debezium/shard0:/debezium/conf:ro
     # No published port: 8080 is notification-system-go's, and nothing on the
     # host calls Debezium.
+    restart: unless-stopped
+
+  debezium-shard1:
+    image: quay.io/debezium/server:3.0
+    profiles: ["cdc"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./debezium/shard1:/debezium/conf:ro
     restart: unless-stopped
 
 volumes:

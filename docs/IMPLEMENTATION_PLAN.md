@@ -131,7 +131,7 @@ The book splits the system into services: Hotel, Rate, Reservation, Payment and 
 | Payment service | `internal/payment` (provider) |
 | (curriculum) | `internal/refund` (policies), `internal/waitlist`, `internal/notify` + `internal/reminders` |
 | (book: cache) | `internal/cache` (Redis availability cache, CDC consumer) |
-| (book: sharding) | `internal/store/shard` (router over N Postgres stores) |
+| (book: sharding) | `internal/store/shard` (router over N shards), `internal/sharded` (routes the handlers' calls to per-shard services) |
 
 ```
              ┌────────────── API process (cmd/api) ──────────────┐
@@ -583,20 +583,24 @@ This is the book's design (F21).
 
 This is the book's design (F22).
 
-- **Routing.** N Postgres databases (`SHARD_URLS`; development runs 2 databases in one Postgres container). A hotel's shard is `hotel_id % N`, and everything about a hotel lives on its shard: room types, rooms, rates, inventory, reservations, waitlist entries and notifications.
+- **Routing.** N Postgres databases (`SHARD_URLS`, in shard order; development runs 2 databases, `hotel` and `hotel_shard1`, in one Postgres container). A hotel's shard is `hotel_id % N`, and everything about a hotel lives on its shard: room types, rooms, rates, inventory, reservations, waitlist entries and notifications.
 - **IDs carry the shard.**
-  - `hotels`, `room_types` and `rooms` sequences on shard k start at k and step by N, so `id % N` = k for any of them. `api shards init` sets this once per shard after migrating.
-  - A new hotel goes to the shard with the fewest hotels.
-  - Reservation and waitlist UUIDs (v7) carry the shard index in their last byte.
-- **Router** `internal/store/shard`:
-  - `ByHotel(id)`, `ByRoomType(id)`, `ByRoom(id)` and `ByReservation(uuid)` return that shard's store.
-  - `All()` is for cross-shard reads. `GET /v1/reservations` (a guest's list) asks every shard in parallel and merges by `created_at`.
+  - `hotels`, `room_types` and `rooms` sequences on shard k step by N and yield only ids with `id % N` = k (shard 0 starts at N, since ids start at 1). `api shards init` sets this on every shard after migrating; it starts past the highest existing id and refuses a shard holding an id of another shard. The API refuses to start with N > 1 on a shard whose sequences don't step by N.
+  - A new hotel goes to the shard with the fewest hotels (ties: the lowest index).
+  - Reservation and waitlist UUIDs (v7) carry the shard index in their last byte (`b[15] % N` = k; the byte is random in v7, so nothing else changes). With N = 1 the IDs are untouched.
+  - Changing N on a database with data isn't supported: start from empty databases.
+- **One full set of services per shard.** Each shard has its own store and its own catalog, rates, inventory, booking, waitlist and reminders, wired exactly as with one database; the services don't know about shards. A shard's releases promote its own waitlist.
+- **Router** `internal/store/shard`: a generic `Router[T]` over the shards. `ByHotel(id)`, `ByRoomType(id)` and `ByRoom(id)` are `id % N`; `ByUUID(id)` reads the last byte. `All()` is for cross-shard work. `internal/sharded` puts it in front of the per-shard services and implements the handlers' ports:
+  - one-shard calls route by the ID they carry (a hold by its room type, a reservation or waitlist entry by its UUID);
+  - `GET /v1/hotels` and `GET /v1/reservations` (a guest's list) ask every shard in parallel and merge (hotels by id; reservations by `created_at`, newest first, cut to the usual limit).
+- **Shared by every shard:** the Redis lock (keys carry globally unique room type ids), the fake payment provider, the refund policies, the inventory cache and its CDC consumer (every shard's Debezium writes to the one stream; keys carry the hotel id).
 - **What stays per shard.**
   - The idempotency key's uniqueness. A key reused across two hotels isn't caught; that's documented.
-  - The invariant check, which runs on each shard.
+  - The invariant check, which runs on each shard (`cmd/racer` checks every URL in `SHARD_URLS`).
   - The jobs, which loop over shards.
-  - Debezium: one instance per shard.
-- **N = 1 behaves exactly like a single database.** Most tests run with N = 1. A sharding test runs N = 2 and checks routing, the scatter-gather list and per-shard invariants.
+  - Debezium: one instance per shard database (`deploy/debezium/shard<k>/`), each with its own replication slot and offset key.
+  - `api migrate` and `api shards init` run on every shard.
+- **N = 1 behaves exactly like a single database.** Most tests run with N = 1. A sharding test runs N = 2 and checks routing, the ID scheme, the scatter-gather lists and per-shard invariants.
 
 ---
 
@@ -662,7 +666,7 @@ HTTP_ADDR=:8081               # 8080 is notification-system-go's
 LOG_LEVEL=info  LOG_FORMAT=text|json  REQUEST_TIMEOUT=10s  SHUTDOWN_DRAIN=5s
 ADMIN_API_KEY=                ENABLE_DEV_ENDPOINTS=false
 DATABASE_URL=                 # shard 0
-SHARD_URLS=                   # Day 8: comma-separated, in shard order; default = DATABASE_URL
+SHARD_URLS=                   # comma-separated, in shard order; default = DATABASE_URL (N = 1)
 DB_MAX_CONNS=20  DB_STATEMENT_TIMEOUT=5s
 REDIS_URL=redis://localhost:6380/0
 LOCK_TTL=5s  LOCK_WAIT=2s  OPTIMISTIC_MAX_RETRIES=5
@@ -732,7 +736,7 @@ Postgres 17 and Redis 7.4 run in testcontainers: one container per package, and 
 
 ## 13. Demo
 
-`make up-deps` starts Postgres (with `wal_level=logical`) and Redis. `make up-cdc` starts Debezium once the schema exists (`make migrate`, or one `make run-api`); it is a separate compose profile because Debezium fails on a missing `room_inventory`. `make run-api` runs the API on `:8081`.
+`make up-deps` starts Postgres (with `wal_level=logical`) and Redis. `make up-cdc` starts Debezium once the schema exists (`make migrate`, which also runs `api shards init`); it is a separate compose profile because Debezium fails on a missing `room_inventory`. `make run-api` runs the API on `:8081`.
 
 `cmd/racer` (F25):
 1. Seeds hotel "Demo Inn" through the admin API. Overbooking defaults to 0, so the room count is the answer.
@@ -776,8 +780,8 @@ Days 1–3 are built and pushed. Their code still has the removed features and t
 | 4 ✍ (`767befc`) | **Remove and rework:** delete the breaker, metrics, the strategy switch and naive path, the chaos pause and tx guard, nginx, the replicas and `X-Served-By`; simplify the lock (no Held/Extend). **Book model:** the statuses, overbooking, `hotel_id` on inventory, rates, rooms, CRUD for hotels, room types and rooms with soft delete, the inventory window job. Update the tests and the racer. | Every Day 1–3 test passes on the new model; availability shows per-date prices and overbooking capacity; `make demo` and `make demo-storm` pass |
 | 5 ✍ (`b10eab4`) | `payment` (provider interface, fake provider, dev fake-checkout endpoint), the pay flow, REJECTED, expiry (N1), late payment refund (N4), cancel, refund policies, refund retry (N5), staff cancel | All the payment, cancel and refund flow tests in §12 pass |
 | 6 ✍ (`e24ca86`) | `notify` (HTTP via `pkg/client`, Log, Recording), the notifications table and reminder job, `waitlist` (join, leave, promote, offer in the hold transaction) | The waitlist chain test passes; with `NOTIFIER=http`, the offer email arrives in notification-system-go's Mailpit |
-| 7 ✍ | Redis inventory cache, Debezium Server in compose, the CDC consumer | A booking shows in cached availability within 2s; availability works with Redis down |
-| **8** | Sharding: router, ID scheme, `api shards init`, scatter-gather guest list, per-shard jobs, invariant check and Debezium; compose with 2 shard databases | The sharding test passes; `make demo-storm` against 2 shards passes |
+| 7 ✍ (`17d4bd3`) | Redis inventory cache, Debezium Server in compose, the CDC consumer | A booking shows in cached availability within 2s; availability works with Redis down |
+| 8 ✍ | Sharding: router, ID scheme, `api shards init`, scatter-gather guest list, per-shard jobs, invariant check and Debezium; compose with 2 shard databases | The sharding test passes; `make demo-storm` against 2 shards passes |
 | **9** | Archive job, README with the architecture diagram, the blog post, a final stress-test run | Repo ready to make public; blog drafted |
 
 The curriculum gives this chapter one week. The book's additions (rates, rooms, CRUD, the cache, sharding) make it nine days. **If time runs short, cut from the bottom:** archive, then sharding, then the cache. Never cut the concurrency tests, the invariant check or `make demo`.
@@ -797,6 +801,7 @@ hotel-reservation-go/
 │   ├── platform/             clock, ids (UUIDv7 with shard byte), logging, run
 │   ├── store/postgres/       one file per table group; all SQL lives here
 │   ├── store/shard/          router (Day 8)
+│   ├── sharded/              per-shard services behind the handlers' ports (Day 8)
 │   ├── lock/                 lock, redis, memory, scripts/{acquire_all,release_all}.lua
 │   ├── catalog/              hotels, room types, rooms (Day 4)
 │   ├── rates/                (Day 4)

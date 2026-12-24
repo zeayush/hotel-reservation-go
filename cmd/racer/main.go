@@ -87,8 +87,8 @@ func parseFlags() options {
 	var o options
 	flag.StringVar(&o.url, "url", envOr("RACER_URL", "http://localhost:8081"), "API base URL")
 	flag.StringVar(&o.adminKey, "admin-key", envOr("ADMIN_API_KEY", "dev-admin-key-change-me"), "X-Admin-Key for seeding")
-	flag.StringVar(&o.db, "db", envOr("DATABASE_URL", "postgres://hotel:hotel@localhost:5433/hotel?sslmode=disable"),
-		"Postgres URL for the invariant check")
+	flag.StringVar(&o.db, "db", envOr("SHARD_URLS", envOr("DATABASE_URL", "postgres://hotel:hotel@localhost:5433/hotel?sslmode=disable")),
+		"Postgres URLs for the invariant check, comma-separated: every shard (§9)")
 	flag.StringVar(&o.invariantPath, "invariant", "scripts/invariant_check.sql", "invariant check SQL")
 	flag.IntVar(&o.n, "n", 2, "simultaneous requests")
 	flag.IntVar(&o.inventory, "inventory", 1, "rooms per night")
@@ -323,7 +323,19 @@ func checkInvariant(ctx context.Context, o options) ([]invariant.Violation, erro
 	if err != nil {
 		return nil, err
 	}
-	pool, err := pgxpool.New(ctx, o.db)
+	var all []invariant.Violation
+	for k, url := range strings.Split(o.db, ",") {
+		v, err := checkShard(ctx, strings.TrimSpace(url), view)
+		if err != nil {
+			return nil, fmt.Errorf("shard %d: %w", k, err)
+		}
+		all = append(all, v...)
+	}
+	return all, nil
+}
+
+func checkShard(ctx context.Context, url, view string) ([]invariant.Violation, error) {
+	pool, err := pgxpool.New(ctx, url)
 	if err != nil {
 		return nil, err
 	}

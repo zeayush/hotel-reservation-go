@@ -116,6 +116,9 @@ func TestLoad_WaitlistAndNotify(t *testing.T) {
 		n.CheckinReminderLead != 24*time.Hour || n.HoldReminderLead != 2*time.Minute {
 		t.Errorf("defaults: waitlist %+v, notify %+v", c.Waitlist, n)
 	}
+	if len(c.PG.Shards) != 1 || c.PG.Shards[0] != c.PG.URL {
+		t.Errorf("shards default = %d, want just DATABASE_URL", len(c.PG.Shards))
+	}
 	if k := c.Cache; !k.Enabled || k.TTL != 24*time.Hour || k.Stream != "hotel.public.room_inventory" || k.Group != "hotel-api" {
 		t.Errorf("cache defaults = %+v", k)
 	}
@@ -135,6 +138,9 @@ func TestLoad_WaitlistAndNotify(t *testing.T) {
 		{"no reminders", map[string]string{"CHECKIN_REMINDER_LEAD": "0s", "HOLD_REMINDER_LEAD": "0s"}, ""},
 		{"hold lead past ttl", map[string]string{"HOLD_REMINDER_LEAD": "10m"}, "HOLD_REMINDER_LEAD"},
 		{"cache off", map[string]string{"CACHE_ENABLED": "false"}, ""},
+		{"two shards", map[string]string{"SHARD_URLS": "postgres://hotel:hotel@localhost:5433/hotel, postgres://x/hotel_shard1"}, ""},
+		{"shard 0 not DATABASE_URL", map[string]string{"SHARD_URLS": "postgres://x/a,postgres://x/b"}, "SHARD_URLS"},
+		{"empty shard", map[string]string{"SHARD_URLS": "postgres://hotel:hotel@localhost:5433/hotel,,postgres://x/b"}, "SHARD_URLS"},
 		{"cache ttl too short", map[string]string{"CACHE_TTL": "1s"}, "CACHE_TTL"},
 	}
 	for _, tt := range tests {
