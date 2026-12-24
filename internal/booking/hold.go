@@ -44,10 +44,22 @@ type HoldResult struct {
 //     conditional update; a version conflict under the lock → release it
 //     and go optimistic
 //  6. release the lock, before any third-party call
-//
-// TODO(payment, Day 5): step 7, CreateOrder after the release; a failure still
-// returns the hold.
+//  7. create the provider order (order.go); a failure still returns the
+//     hold, and POST …/payment-order retries it
 func (s *Service) Hold(ctx context.Context, req HoldRequest) (HoldResult, error) {
+	res, err := s.hold(ctx, req)
+	if err != nil {
+		return HoldResult{}, err
+	}
+	// lockedHold has returned, so its lease is released: never hold a lock
+	// across a third-party call (§16.6). A replay gets its order too, if the
+	// original's order creation failed.
+	res.Reservation = s.ensureOrder(ctx, res.Reservation)
+	return res, nil
+}
+
+// hold is steps 1-6 of Hold.
+func (s *Service) hold(ctx context.Context, req HoldRequest) (HoldResult, error) {
 	req = req.normalized()
 	if req.RoomTypeID <= 0 {
 		return HoldResult{}, domain.Invalid("room_type_id", "must be a positive integer")

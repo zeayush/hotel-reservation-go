@@ -45,8 +45,8 @@ type reservationResponse struct {
 	Currency      string      `json:"currency"`
 	HoldExpiresAt time.Time   `json:"hold_expires_at,omitzero"`
 	Source        string      `json:"source"`
-	// Payment is absent until the provider order exists (Day 5), and after a
-	// failed order creation until POST …/payment-order succeeds.
+	// Payment is absent after a failed order creation, until POST
+	// …/payment-order succeeds.
 	Payment      *paymentDTO `json:"payment,omitempty"`
 	PaidAt       time.Time   `json:"paid_at,omitzero"`
 	CanceledAt   time.Time   `json:"canceled_at,omitzero"`
@@ -95,9 +95,9 @@ func (h *handlers) createReservation(w http.ResponseWriter, r *http.Request) {
 
 // getReservation: GET /v1/reservations/{id}. Another guest's reservation is 404.
 func (h *handlers) getReservation(w http.ResponseWriter, r *http.Request) {
-	id, err := uuid.Parse(r.PathValue("id"))
+	id, err := reservationID(r)
 	if err != nil {
-		h.errs.write(w, r, domain.Invalid("id", "not a reservation id"))
+		h.errs.write(w, r, err)
 		return
 	}
 	res, err := h.booking.Get(r.Context(), userFrom(r.Context()), id)

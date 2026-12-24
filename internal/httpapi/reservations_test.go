@@ -19,9 +19,41 @@ import (
 type fakeBooking struct {
 	t *testing.T
 
-	hold func(booking.HoldRequest) (booking.HoldResult, error)
-	get  func(guestID string, id uuid.UUID) (domain.Reservation, error)
-	list func(guestID string) ([]domain.Reservation, error)
+	hold        func(booking.HoldRequest) (booking.HoldResult, error)
+	get         func(guestID string, id uuid.UUID) (domain.Reservation, error)
+	list        func(guestID string) ([]domain.Reservation, error)
+	order       func(guestID string, id uuid.UUID) (domain.Reservation, error)
+	pay         func(guestID string, id uuid.UUID, paymentID string) (booking.PayResult, error)
+	cancel      func(guestID string, id uuid.UUID) (booking.CancelResult, error)
+	staffCancel func(id uuid.UUID) (booking.CancelResult, error)
+}
+
+func (f *fakeBooking) CreatePaymentOrder(_ context.Context, guestID string, id uuid.UUID) (domain.Reservation, error) {
+	if f.order == nil {
+		f.t.Fatal("unexpected CreatePaymentOrder")
+	}
+	return f.order(guestID, id)
+}
+
+func (f *fakeBooking) Pay(_ context.Context, guestID string, id uuid.UUID, paymentID string) (booking.PayResult, error) {
+	if f.pay == nil {
+		f.t.Fatal("unexpected Pay")
+	}
+	return f.pay(guestID, id, paymentID)
+}
+
+func (f *fakeBooking) Cancel(_ context.Context, guestID string, id uuid.UUID) (booking.CancelResult, error) {
+	if f.cancel == nil {
+		f.t.Fatal("unexpected Cancel")
+	}
+	return f.cancel(guestID, id)
+}
+
+func (f *fakeBooking) StaffCancel(_ context.Context, id uuid.UUID) (booking.CancelResult, error) {
+	if f.staffCancel == nil {
+		f.t.Fatal("unexpected StaffCancel")
+	}
+	return f.staffCancel(id)
 }
 
 func (f *fakeBooking) Hold(_ context.Context, req booking.HoldRequest) (booking.HoldResult, error) {

@@ -166,16 +166,36 @@ SELECT ` + roomTypeColumns + `,
   JOIN hotels h ON h.id = rt.hotel_id AND h.deleted_at IS NULL
  WHERE rt.id = $1 AND rt.deleted_at IS NULL`
 
+// roomTypeIncludingDeletedSQL is roomTypeSQL without the soft-delete filters:
+// a reservation made before a delete is still valid (§6.7), and cancelling it
+// needs its policy and check-in time.
+const roomTypeIncludingDeletedSQL = `
+SELECT ` + roomTypeColumns + `,
+       h.id, h.name, h.timezone, h.checkin_time, h.overbooking_pct, h.created_at, h.updated_at
+  FROM room_types rt
+  JOIN hotels h ON h.id = rt.hotel_id
+ WHERE rt.id = $1`
+
 // RoomType returns room type id and its hotel, or domain.ErrNotFound if either
 // is missing or deleted.
 func (s *Store) RoomType(ctx context.Context, id int64) (domain.RoomType, domain.Hotel, error) {
+	return s.roomType(ctx, roomTypeSQL, id)
+}
+
+// RoomTypeIncludingDeleted is RoomType for a room type or hotel that may have
+// been deleted since a reservation was made.
+func (s *Store) RoomTypeIncludingDeleted(ctx context.Context, id int64) (domain.RoomType, domain.Hotel, error) {
+	return s.roomType(ctx, roomTypeIncludingDeletedSQL, id)
+}
+
+func (s *Store) roomType(ctx context.Context, sql string, id int64) (domain.RoomType, domain.Hotel, error) {
 	var (
 		rt     domain.RoomType
 		h      domain.Hotel
 		policy []byte
 		ci     pgtype.Time
 	)
-	err := s.pool.QueryRow(ctx, roomTypeSQL, id).Scan(
+	err := s.pool.QueryRow(ctx, sql, id).Scan(
 		&rt.ID, &rt.HotelID, &rt.Name, &rt.PricePaise, &policy, &rt.CreatedAt, &rt.UpdatedAt,
 		&h.ID, &h.Name, &h.Timezone, &ci, &h.OverbookingPct, &h.CreatedAt, &h.UpdatedAt,
 	)

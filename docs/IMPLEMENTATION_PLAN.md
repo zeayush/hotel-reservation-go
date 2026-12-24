@@ -245,6 +245,8 @@ CREATE TABLE reservations (
   refund_paise      BIGINT CHECK (refund_paise BETWEEN 0 AND amount_paise),
   refund_id         TEXT,                           -- the provider's id, once it accepted the refund
   refunded_at       TIMESTAMPTZ,
+  refund_attempts   INT NOT NULL DEFAULT 0,         -- N5: the refunds job's tries so far
+  refund_next_at    TIMESTAMPTZ,                    -- N5: when the job may try again
   idempotency_key   TEXT  NOT NULL,                 -- F9
   request_hash      BYTEA NOT NULL,
   source            TEXT NOT NULL DEFAULT 'direct' CHECK (source IN ('direct','waitlist')),
@@ -260,8 +262,8 @@ CREATE TABLE reservations (
   UNIQUE (guest_id, idempotency_key)
 );
 CREATE INDEX reservations_expiring   ON reservations (hold_expires_at) WHERE status = 'PENDING';
-CREATE INDEX reservations_refund_due ON reservations (canceled_at)
-  WHERE status = 'CANCELED' AND refund_paise > 0 AND refund_id IS NULL;            -- N5
+CREATE INDEX reservations_refund_due ON reservations (refund_next_at)
+  WHERE refund_paise > 0 AND refund_id IS NULL;                                    -- N5
 CREATE INDEX reservations_guest      ON reservations (guest_id, created_at DESC);
 CREATE INDEX reservations_room_dates ON reservations (room_type_id, check_in, check_out)
   WHERE status IN ('PENDING','PAID');
@@ -413,13 +415,16 @@ The lock makes contention cheap; the database makes the result correct. The book
               a waitlist entry becomes FULFILLED. 200.
      0 rows → the reservation is no longer PENDING (expired or canceled): refund the payment
               in full (N4), queue late_payment_refunded. 409 INVALID_STATE with the refund.
+              The payment is recorded first (payment_id, refund_paise = amount_paise) on the
+              CANCELED or REJECTED row, so a failed refund is retried by the job like any
+              other; once it succeeds the row is REFUNDED.
    failed:
      PENDING → REJECTED (cancel_reason 'payment_failed') and release its inventory (6.4).
      The waitlist promoter runs. 200 with the reservation.
    anything else (authorized, pending): 202. The client asks again.
 ```
 
-The same payment sent twice is a no-op: the second call finds PAID with the same `payment_id` and returns 200.
+The same payment sent twice is a no-op: the second call finds PAID with the same `payment_id` and returns 200. An order takes one captured payment, as at a real gateway, so a reservation never has two payments to refund.
 
 `POST /v1/reservations/{id}/payment-order` creates the provider order if step 7 of 6.1 failed. It returns the existing order if there is one.
 
@@ -463,7 +468,9 @@ After the commit, the waitlist promoter runs for the freed nights (6.6).
 | `full` | 100% |
 | `none` | 0% |
 | `tiered` | A percentage by hours before check-in, e.g. `{"tiers":[{"min_hours":168,"percent":100},{"min_hours":48,"percent":50},{"min_hours":0,"percent":0}]}` |
-| `no_after_checkin` | Vetoes once check-in time has passed; otherwise uses the inner policy |
+| `no_after_checkin` | Vetoes once check-in time has passed; otherwise uses the inner policy, `{"inner":{"name":…,"params":…}}` (default `full`) |
+
+Params sit under `params`, e.g. `{"name":"tiered","params":{"tiers":[…]}}`. The catalog builds the policy when a room type is saved, so an unknown name or bad params is a 400 then, not a 500 at cancel time.
 
 Money is integer paise, and percentages round down.
 
@@ -503,7 +510,7 @@ The jobs run inside the API process, each a `run.Every` loop owned by the server
 | Job | Every | Does |
 |---|---|---|
 | expiry | 15s | 6.5 (N1) |
-| refunds | 1m | Retries owed refunds (N5), backing off by `attempts` |
+| refunds | 1m | Retries owed refunds (N5): claims rows with `refund_next_at` due, bumps `refund_attempts` and pushes `refund_next_at` out (1m doubling, capped at 1h), then calls the provider with the same idempotency key |
 | reminders | 5s | Sends due `notifications` rows (F20) |
 | waitlist | 1m | Promotion pass for room types with WAITING entries and free capacity |
 | inventory window | 1h | Fills slots up to `today + INVENTORY_WINDOW_DAYS` (730, the book's 2 years) for each room type with available rooms; `ON CONFLICT DO NOTHING` (F3) |
@@ -750,15 +757,15 @@ $ make demo
 
 ## 14. Build order
 
-Days 1–3 are built and pushed. Their code still has the removed features and the old model, so Day 4 starts by bringing it in line with this plan.
+Days 1–3 are built and pushed. Their code still has the removed features and the old model, so Day 4 starts by bringing it in line with this plan. ✍ marks a day whose code is written and committed but not yet compiled or tested (it was written on a machine without Go); it becomes ✅ once its "done when" passes.
 
 | Day | Build | Done when |
 |---|---|---|
 | 1 ✅ | Scaffold, config, logging, compose (Postgres, Redis), migrations, create hotel / room type / slots, availability | Built (`a0600e9`) |
 | 2 ✅ | Lock, hold with idempotency, reservation reads | Built (`a0600e9`) |
 | 3 ✅ | Invariant check, concurrency tests, racer | Built (`5859300`) |
-| **4** | **Remove and rework:** delete the breaker, metrics, the strategy switch and naive path, the chaos pause and tx guard, nginx, the replicas and `X-Served-By`; simplify the lock (no Held/Extend). **Book model:** the statuses, overbooking, `hotel_id` on inventory, rates, rooms, CRUD for hotels, room types and rooms with soft delete, the inventory window job. Update the tests and the racer. | Every Day 1–3 test passes on the new model; availability shows per-date prices and overbooking capacity; `make demo` and `make demo-storm` pass |
-| **5** | `payment` (provider interface, fake provider, dev fake-checkout endpoint), the pay flow, REJECTED, expiry (N1), late payment refund (N4), cancel, refund policies, refund retry (N5), staff cancel | All the payment, cancel and refund flow tests in §12 pass |
+| 4 ✍ (`767befc`) | **Remove and rework:** delete the breaker, metrics, the strategy switch and naive path, the chaos pause and tx guard, nginx, the replicas and `X-Served-By`; simplify the lock (no Held/Extend). **Book model:** the statuses, overbooking, `hotel_id` on inventory, rates, rooms, CRUD for hotels, room types and rooms with soft delete, the inventory window job. Update the tests and the racer. | Every Day 1–3 test passes on the new model; availability shows per-date prices and overbooking capacity; `make demo` and `make demo-storm` pass |
+| 5 ✍ | `payment` (provider interface, fake provider, dev fake-checkout endpoint), the pay flow, REJECTED, expiry (N1), late payment refund (N4), cancel, refund policies, refund retry (N5), staff cancel | All the payment, cancel and refund flow tests in §12 pass |
 | **6** | `notify` (HTTP via `pkg/client`, Log, Recording), the notifications table and reminder job, `waitlist` (join, leave, promote, offer in the hold transaction) | The waitlist chain test passes; with `NOTIFIER=http`, the offer email arrives in notification-system-go's Mailpit |
 | **7** | Redis inventory cache, Debezium Server in compose, the CDC consumer | A booking shows in cached availability within 2s; availability works with Redis down |
 | **8** | Sharding: router, ID scheme, `api shards init`, scatter-gather guest list, per-shard jobs, invariant check and Debezium; compose with 2 shard databases | The sharding test passes; `make demo-storm` against 2 shards passes |

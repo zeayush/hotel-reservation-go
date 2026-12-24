@@ -49,7 +49,7 @@ type Config struct {
 	// AdminAPIKey guards the admin routes (X-Admin-Key).
 	AdminAPIKey Secret
 	// DevEndpoints enables the dev-only routes: the fake provider's checkout
-	// (Day 5).
+	// page, POST /v1/dev/fake-checkout/{order_id}.
 	DevEndpoints bool
 
 	// InventoryWindowDays is how many nights ahead the window job keeps slots
@@ -66,6 +66,7 @@ type BookingConfig struct {
 	LockTTL              time.Duration
 	LockWait             time.Duration
 	HoldTTL              time.Duration
+	HoldGrace            time.Duration
 	OptimisticMaxRetries int
 }
 
@@ -105,6 +106,7 @@ func Load(getenv func(string) string) (Config, error) {
 			LockTTL:              r.dur("LOCK_TTL", 5*time.Second),
 			LockWait:             r.dur("LOCK_WAIT", 2*time.Second),
 			HoldTTL:              r.dur("HOLD_TTL", 10*time.Minute),
+			HoldGrace:            r.dur("HOLD_GRACE", time.Minute),
 			OptimisticMaxRetries: r.int("OPTIMISTIC_MAX_RETRIES", 5),
 		},
 	}
@@ -154,6 +156,9 @@ func validateBooking(r *reader, b BookingConfig) {
 	}
 	if b.HoldTTL < time.Minute || b.HoldTTL > 24*time.Hour {
 		r.fail("HOLD_TTL", "want 1m..24h, got %s", b.HoldTTL)
+	}
+	if b.HoldGrace < 0 || b.HoldGrace > time.Hour {
+		r.fail("HOLD_GRACE", "want 0..1h, got %s", b.HoldGrace)
 	}
 	if n := b.OptimisticMaxRetries; n < 1 || n > 20 {
 		r.fail("OPTIMISTIC_MAX_RETRIES", "want 1..20, got %d", n)

@@ -68,7 +68,7 @@ func TestLoad_Booking(t *testing.T) {
 	}
 	b := c.Booking
 	if b.LockTTL != 5*time.Second || b.LockWait != 2*time.Second ||
-		b.HoldTTL != 10*time.Minute || b.OptimisticMaxRetries != 5 {
+		b.HoldTTL != 10*time.Minute || b.HoldGrace != time.Minute || b.OptimisticMaxRetries != 5 {
 		t.Errorf("booking defaults = %+v", b)
 	}
 
@@ -80,6 +80,8 @@ func TestLoad_Booking(t *testing.T) {
 		{"short TTL", map[string]string{"LOCK_TTL": "1s"}, ""},
 		{"zero TTL", map[string]string{"LOCK_TTL": "0s"}, "LOCK_TTL"},
 		{"hold too short", map[string]string{"HOLD_TTL": "30s"}, "HOLD_TTL"},
+		{"no grace", map[string]string{"HOLD_GRACE": "0s"}, ""},
+		{"negative grace", map[string]string{"HOLD_GRACE": "-1s"}, "HOLD_GRACE"},
 		{"no retries", map[string]string{"OPTIMISTIC_MAX_RETRIES": "0"}, "OPTIMISTIC_MAX_RETRIES"},
 		{"negative wait", map[string]string{"LOCK_WAIT": "-1s"}, "LOCK_WAIT"},
 		{"no window", map[string]string{"INVENTORY_WINDOW_DAYS": "0"}, "INVENTORY_WINDOW_DAYS"},

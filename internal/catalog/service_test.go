@@ -9,6 +9,7 @@ import (
 
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/clock"
+	"github.com/zeayush/hotel-reservation-go/internal/refund"
 )
 
 // fakeStore is just enough of Store for the service's own logic. The SQL is
@@ -111,7 +112,7 @@ func isValidation(err error, field string) bool {
 }
 
 func newService(f *fakeStore) *Service {
-	return New(f, clock.NewManual(time.Date(2027, 3, 9, 20, 0, 0, 0, time.UTC)))
+	return New(f, clock.NewManual(time.Date(2027, 3, 9, 20, 0, 0, 0, time.UTC)), refund.DefaultRegistry())
 }
 
 func intp(n int) *int { return &n }
@@ -206,6 +207,8 @@ func TestCreateRoomType_Validation(t *testing.T) {
 		{RoomTypeInput{Name: "X", PricePaise: -1}, "price_paise"},
 		{RoomTypeInput{Name: "X", RefundPolicy: json.RawMessage(`"full"`)}, "refund_policy"},
 		{RoomTypeInput{Name: "X", RefundPolicy: json.RawMessage(`{"params":{}}`)}, "refund_policy.name"},
+		{RoomTypeInput{Name: "X", RefundPolicy: json.RawMessage(`{"name":"half"}`)}, "refund_policy.name"},
+		{RoomTypeInput{Name: "X", RefundPolicy: json.RawMessage(`{"name":"tiered"}`)}, "refund_policy.params"},
 	} {
 		if _, err := s.CreateRoomType(ctx, 1, tt.in); !isValidation(err, tt.field) {
 			t.Errorf("%+v: got %v, want a validation error on %s", tt.in, err, tt.field)

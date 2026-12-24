@@ -17,6 +17,8 @@ var (
 	errIdempotencyKeyRequired = errors.New("the Idempotency-Key header is required")
 	errNoRoute                = errors.New("no such route")
 	errPanic                  = errors.New("handler panic")
+	// errLatePayment: the payment was captured after the hold lapsed (N4).
+	errLatePayment            = errors.New("the reservation is no longer awaiting payment; the payment is refunded in full")
 )
 
 // errorBody is the one error envelope every endpoint uses (§10):
@@ -79,6 +81,8 @@ func classify(err error) apiError {
 		ae := e(http.StatusConflict, "SLOT_BUSY", domain.ErrSlotBusy.Error())
 		ae.retryAfter = "1"
 		return ae
+	case errors.Is(err, errLatePayment):
+		return e(http.StatusConflict, "INVALID_STATE", errLatePayment.Error())
 	case errors.Is(err, domain.ErrInvalidState):
 		return e(http.StatusConflict, "INVALID_STATE", domain.ErrInvalidState.Error())
 	case errors.Is(err, domain.ErrCancellationNotAllowed):

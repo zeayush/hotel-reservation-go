@@ -26,6 +26,7 @@ import (
 
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 	"github.com/zeayush/hotel-reservation-go/internal/lock"
+	"github.com/zeayush/hotel-reservation-go/internal/payment"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/clock"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/ids"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/logging"
@@ -36,6 +37,7 @@ type Config struct {
 	LockTTL              time.Duration // LOCK_TTL
 	LockWait             time.Duration // LOCK_WAIT
 	HoldTTL              time.Duration // HOLD_TTL
+	HoldGrace            time.Duration // HOLD_GRACE: how long past its hold an unpaid reservation survives
 	OptimisticMaxRetries int           // OPTIMISTIC_MAX_RETRIES
 }
 
@@ -45,6 +47,7 @@ func DefaultConfig() Config {
 		LockTTL:              lock.DefaultTTL,
 		LockWait:             lock.DefaultWait,
 		HoldTTL:              10 * time.Minute,
+		HoldGrace:            time.Minute,
 		OptimisticMaxRetries: 5,
 	}
 }
@@ -59,33 +62,38 @@ const currency = "INR"
 // listLimit caps GET /v1/reservations.
 const listLimit = 50
 
-// Deps are the Service's collaborators. Store and Locker are required.
+// Deps are the Service's collaborators. Store, Locker, Payments and Policies
+// are required.
 type Deps struct {
-	Store  Store
-	Locker lock.Locker
-	Clock  clock.Clock  // default clock.Real
-	IDs    ids.Gen      // default ids.V7
-	Config Config       // zero fields are not defaulted: use DefaultConfig
-	Log    *slog.Logger // default discards
+	Store    Store
+	Locker   lock.Locker
+	Payments payment.Provider
+	Policies Policies
+	Clock    clock.Clock  // default clock.Real
+	IDs      ids.Gen      // default ids.V7
+	Config   Config       // zero fields are not defaulted: use DefaultConfig
+	Log      *slog.Logger // default discards
 }
 
 // Service books rooms.
 type Service struct {
-	store  Store
-	locker lock.Locker
-	clock  clock.Clock
-	ids    ids.Gen
-	cfg    Config
-	log    *slog.Logger
+	store    Store
+	locker   lock.Locker
+	payments payment.Provider
+	policies Policies
+	clock    clock.Clock
+	ids      ids.Gen
+	cfg      Config
+	log      *slog.Logger
 }
 
-// New returns a Service. It panics on a missing Store or Locker, or a config
-// that can't work: those are wiring bugs.
+// New returns a Service. It panics on a missing dependency, or a config that
+// can't work: those are wiring bugs.
 func New(d Deps) *Service {
 	switch {
-	case d.Store == nil || d.Locker == nil:
+	case d.Store == nil || d.Locker == nil || d.Payments == nil || d.Policies == nil:
 		panic("booking.New: missing dependency")
-	case d.Config.LockTTL <= 0 || d.Config.HoldTTL <= 0 || d.Config.OptimisticMaxRetries < 1:
+	case d.Config.LockTTL <= 0 || d.Config.HoldTTL <= 0 || d.Config.HoldGrace < 0 || d.Config.OptimisticMaxRetries < 1:
 		panic("booking.New: invalid config; start from DefaultConfig")
 	}
 	if d.Clock == nil {
@@ -97,7 +105,10 @@ func New(d Deps) *Service {
 	if d.Log == nil {
 		d.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{store: d.Store, locker: d.Locker, clock: d.Clock, ids: d.IDs, cfg: d.Config, log: d.Log}
+	return &Service{
+		store: d.Store, locker: d.Locker, payments: d.Payments, policies: d.Policies,
+		clock: d.Clock, ids: d.IDs, cfg: d.Config, log: d.Log,
+	}
 }
 
 // Get returns one of the guest's reservations. Another guest's reservation is

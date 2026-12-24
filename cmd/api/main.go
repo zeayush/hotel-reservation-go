@@ -31,11 +31,13 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/httpapi"
 	"github.com/zeayush/hotel-reservation-go/internal/inventory"
 	"github.com/zeayush/hotel-reservation-go/internal/lock"
+	"github.com/zeayush/hotel-reservation-go/internal/payment"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/clock"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/ids"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/logging"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/run"
 	"github.com/zeayush/hotel-reservation-go/internal/rates"
+	"github.com/zeayush/hotel-reservation-go/internal/refund"
 	"github.com/zeayush/hotel-reservation-go/internal/store/postgres"
 	"github.com/zeayush/hotel-reservation-go/migrations"
 )
@@ -91,7 +93,11 @@ func run(args []string) int {
 }
 
 // Job intervals (§7).
-const inventoryWindowEvery = time.Hour
+const (
+	expiryEvery          = 15 * time.Second
+	refundsEvery         = time.Minute
+	inventoryWindowEvery = time.Hour
+)
 
 func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	log.Info("starting api", slog.String("version", version))
@@ -112,31 +118,42 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	store := postgres.New(pool)
 	inv := inventory.New(store, clk, cfg.InventoryWindowDays)
 
-	// TODO(payment, Day 5): the fake provider, into booking.
+	// The fake is the only provider (§6.2): in memory, lost on restart.
+	payments := payment.NewFake()
+	policies := refund.DefaultRegistry()
 	bookings := booking.New(booking.Deps{
-		Store:  bookingStore{store},
-		Locker: lock.NewRedis(rdb, clk),
-		Clock:  clk,
-		IDs:    ids.V7{},
+		Store:    bookingStore{store},
+		Locker:   lock.NewRedis(rdb, clk),
+		Payments: payments,
+		Policies: policies,
+		Clock:    clk,
+		IDs:      ids.V7{},
 		Config: booking.Config{
 			LockTTL:              cfg.Booking.LockTTL,
 			LockWait:             cfg.Booking.LockWait,
 			HoldTTL:              cfg.Booking.HoldTTL,
+			HoldGrace:            cfg.Booking.HoldGrace,
 			OptimisticMaxRetries: cfg.Booking.OptimisticMaxRetries,
 		},
 		Log: log,
 	})
 
+	var fakeCheckout httpapi.FakeCheckoutFunc
+	if cfg.DevEndpoints {
+		fakeCheckout = payments.Checkout
+		log.Warn("dev endpoints enabled: POST /v1/dev/fake-checkout/{order_id}")
+	}
 	srv := httpapi.New(httpapi.Deps{
 		Log:            log,
 		Clock:          clk,
 		IDs:            ids.V7{},
-		Catalog:        catalog.New(store, clk),
+		Catalog:        catalog.New(store, clk, policies),
 		Rates:          rates.New(store),
 		Inventory:      inv,
 		Booking:        bookings,
 		PingPostgres:   store.Ping,
 		PingRedis:      func(ctx context.Context) error { return rdb.Ping(ctx).Err() },
+		FakeCheckout:   fakeCheckout,
 		AdminKey:       cfg.AdminAPIKey.Reveal(),
 		RequestTimeout: cfg.RequestTimeout,
 	})
@@ -149,16 +166,28 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		stopJobs()
 		jobs.Wait()
 	}()
-	jobs.Go(func() {
-		_ = run.Every(jobCtx, "inventory_window", inventoryWindowEvery, log, func(ctx context.Context) error {
-			n, err := inv.FillWindow(ctx)
-			if n > 0 {
-				log.Info("inventory window filled", slog.Int64("slots", n), slog.Int("days", cfg.InventoryWindowDays))
-			}
-			return err
-		})
+	every := func(name string, interval time.Duration, fn func(context.Context) error) {
+		jobs.Go(func() { _ = run.Every(jobCtx, name, interval, log, fn) })
+	}
+	every("expiry", expiryEvery, func(ctx context.Context) error {
+		_, err := bookings.ExpireHolds(ctx) // each expiry is logged
+		return err
 	})
-	// TODO(Day 5): expiry, refunds. TODO(Day 6): reminders, waitlist.
+	every("refunds", refundsEvery, func(ctx context.Context) error {
+		n, err := bookings.RetryRefunds(ctx)
+		if n > 0 {
+			log.Info("owed refunds settled", slog.Int("count", n))
+		}
+		return err
+	})
+	every("inventory_window", inventoryWindowEvery, func(ctx context.Context) error {
+		n, err := inv.FillWindow(ctx)
+		if n > 0 {
+			log.Info("inventory window filled", slog.Int64("slots", n), slog.Int("days", cfg.InventoryWindowDays))
+		}
+		return err
+	})
+	// TODO(Day 6): reminders, waitlist.
 
 	return srv.Run(ctx, cfg.HTTPAddr, cfg.ShutdownDrain)
 }

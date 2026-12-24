@@ -2,9 +2,16 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 )
+
+// Policies validates a room type's refund policy. *refund.Registry satisfies
+// it.
+type Policies interface {
+	Validate(raw json.RawMessage) error
+}
 
 // Store is what the catalog needs from Postgres. *postgres.Store satisfies it.
 type Store interface {

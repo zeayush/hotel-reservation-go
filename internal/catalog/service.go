@@ -26,16 +26,17 @@ const (
 
 // Service is the catalog service.
 type Service struct {
-	store Store
-	clock clock.Clock
+	store    Store
+	clock    clock.Clock
+	policies Policies
 }
 
 // New returns a Service. It panics on a nil dependency: that is a wiring bug.
-func New(s Store, c clock.Clock) *Service {
-	if s == nil || c == nil {
+func New(s Store, c clock.Clock, p Policies) *Service {
+	if s == nil || c == nil || p == nil {
 		panic("catalog.New: nil dependency")
 	}
-	return &Service{store: s, clock: c}
+	return &Service{store: s, clock: c, policies: p}
 }
 
 // ---- hotels -----------------------------------------------------------------
@@ -148,7 +149,7 @@ type RoomTypeInput struct {
 	RefundPolicy json.RawMessage
 }
 
-func (in RoomTypeInput) roomType() (domain.RoomType, error) {
+func (s *Service) roomType(in RoomTypeInput) (domain.RoomType, error) {
 	rt := domain.RoomType{
 		Name:         strings.TrimSpace(in.Name),
 		PricePaise:   in.PricePaise,
@@ -163,34 +164,18 @@ func (in RoomTypeInput) roomType() (domain.RoomType, error) {
 	if len(rt.RefundPolicy) == 0 {
 		rt.RefundPolicy = json.RawMessage(DefaultRefundPolicy)
 	}
-	if err := checkPolicyShape(rt.RefundPolicy); err != nil {
+	// Built through the registry now, so an unknown name or bad params is a
+	// 400 here, not a 500 at cancel time (§6.3).
+	if err := s.policies.Validate(rt.RefundPolicy); err != nil {
 		return domain.RoomType{}, err
 	}
 	return rt, nil
 }
 
-// checkPolicyShape accepts {"name": "<non-empty>", "params": {...}?}.
-//
-// TODO(refund, Day 5): build the policy through the registry here, so an
-// unknown name or bad params is a 400 now, not a 500 at cancel time.
-func checkPolicyShape(raw json.RawMessage) error {
-	var spec struct {
-		Name   string          `json:"name"`
-		Params json.RawMessage `json:"params"`
-	}
-	if err := json.Unmarshal(raw, &spec); err != nil {
-		return domain.Invalid("refund_policy", "must be an object like {\"name\":\"full\"}")
-	}
-	if strings.TrimSpace(spec.Name) == "" {
-		return domain.Invalid("refund_policy.name", "is required")
-	}
-	return nil
-}
-
 // CreateRoomType validates and stores a room type in hotel hotelID. A missing
 // or deleted hotel is domain.ErrNotFound.
 func (s *Service) CreateRoomType(ctx context.Context, hotelID int64, in RoomTypeInput) (domain.RoomType, error) {
-	rt, err := in.roomType()
+	rt, err := s.roomType(in)
 	if err != nil {
 		return domain.RoomType{}, err
 	}
@@ -228,7 +213,7 @@ func (s *Service) RoomTypes(ctx context.Context, hotelID int64) ([]domain.RoomTy
 // Existing reservations keep the price they were quoted; the refund policy is
 // read at cancel time, so a change applies to them.
 func (s *Service) UpdateRoomType(ctx context.Context, id int64, in RoomTypeInput) (domain.RoomType, error) {
-	rt, err := in.roomType()
+	rt, err := s.roomType(in)
 	if err != nil {
 		return domain.RoomType{}, err
 	}

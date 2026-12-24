@@ -50,7 +50,15 @@ type Booking interface {
 	Hold(ctx context.Context, req booking.HoldRequest) (booking.HoldResult, error)
 	Get(ctx context.Context, guestID string, id uuid.UUID) (domain.Reservation, error)
 	List(ctx context.Context, guestID string) ([]domain.Reservation, error)
+	CreatePaymentOrder(ctx context.Context, guestID string, id uuid.UUID) (domain.Reservation, error)
+	Pay(ctx context.Context, guestID string, id uuid.UUID, paymentID string) (booking.PayResult, error)
+	Cancel(ctx context.Context, guestID string, id uuid.UUID) (booking.CancelResult, error)
+	StaffCancel(ctx context.Context, id uuid.UUID) (booking.CancelResult, error)
 }
+
+// FakeCheckoutFunc pays a fake-provider order and returns the payment's ID
+// (§6.2). It is (*payment.Fake).Checkout.
+type FakeCheckoutFunc func(ctx context.Context, orderID, outcome string) (string, error)
 
 // PingFunc checks one dependency for /readyz.
 type PingFunc func(ctx context.Context) error

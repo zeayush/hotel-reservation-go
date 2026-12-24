@@ -1,6 +1,7 @@
 package booking
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -17,8 +18,6 @@ import (
 // and with Redis down (the optimistic fallback). Goroutines are released by
 // one barrier, and every test ends with the invariant check, read from
 // scripts/invariant_check.sql.
-//
-// TODO(Day 5): the book / cancel / expire mix, once cancel and expiry exist.
 
 type setup struct {
 	name string
@@ -178,6 +177,169 @@ func TestConcurrency_IdempotentRetry(t *testing.T) {
 		}
 		e.wantNoViolations(t)
 	})
+}
+
+// mixDuration is how long the book / cancel / expire mix runs (§12: 10s).
+const mixDuration = 10 * time.Second
+
+// Book / cancel / expire mix: for 10s, workers hold rooms and then cancel,
+// pay, fail to pay, pay and cancel, or walk away, while the expiry job runs
+// every 20ms against 1-second holds. Payments race expiries (late payments,
+// N4) and cancels race both. Afterwards every counter matches its
+// reservations, nothing is over capacity, and every late payment is refunded.
+func TestConcurrency_BookCancelExpireMix(t *testing.T) {
+	forEachSetup(t, func(t *testing.T, s setup) {
+		short := withConfig(func(c *Config) { c.HoldTTL, c.HoldGrace = time.Second, 0 })
+		e := newEnv(t, 3, append(append([]envOption{}, s.opts...), short)...)
+		ctx := t.Context()
+		deadline := time.Now().Add(mixDuration)
+
+		var jobs sync.WaitGroup
+		jobs.Go(func() {
+			for time.Now().Before(deadline) {
+				if _, err := e.svc.ExpireHolds(ctx); err != nil {
+					t.Errorf("expire: %v", err)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		})
+
+		var mu sync.Mutex
+		ops := map[string]int{}
+		count := func(op string) { mu.Lock(); ops[op]++; mu.Unlock() }
+
+		var workers sync.WaitGroup
+		for w := range 16 {
+			workers.Go(func() {
+				rng := rand.New(rand.NewPCG(uint64(w), 7)) //nolint:gosec // deterministic test data
+				guest := fmt.Sprintf("u_%d", w)
+				kept := 0
+				for n := 0; time.Now().Before(deadline); n++ {
+					res, err := e.svc.Hold(ctx, e.request(guest, fmt.Sprintf("k_%d_%d", w, n)))
+					switch {
+					case errors.Is(err, domain.ErrSoldOut), errors.Is(err, domain.ErrSlotBusy):
+						count("hold refused")
+						time.Sleep(time.Duration(rng.IntN(20)) * time.Millisecond)
+						continue
+					case err != nil:
+						t.Errorf("hold: %v", err)
+						return
+					}
+					count("held")
+					r := res.Reservation
+					// Sometimes wait, so the payment or cancel races the expiry.
+					time.Sleep(time.Duration(rng.IntN(1200)) * time.Millisecond)
+					// Worker 0 keeps its first two paid bookings, so the end
+					// state has PAID rooms; everything else is churn, or the 3
+					// rooms would fill for good within the first second.
+					op, keep := rng.IntN(4), false
+					if w == 0 && op == 1 && kept < 2 {
+						keep = true
+						kept++
+					}
+					if err := e.mixStep(ctx, op, keep, guest, r); err != nil {
+						t.Errorf("step on %s: %v", r.ID, err)
+					}
+				}
+			})
+		}
+		workers.Wait()
+		jobs.Wait()
+
+		// Let the last holds lapse, then collect them.
+		time.Sleep(1100 * time.Millisecond)
+		if _, err := e.svc.ExpireHolds(ctx); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("ops: %v", ops)
+		if ops["held"] == 0 {
+			t.Fatal("nothing was held")
+		}
+		e.wantNoViolations(t)
+		var pending, owed int
+		if err := e.pool.QueryRow(ctx, `
+			SELECT count(*) FILTER (WHERE status = 'PENDING'),
+			       count(*) FILTER (WHERE refund_paise > 0 AND refund_id IS NULL)
+			  FROM reservations`).Scan(&pending, &owed); err != nil {
+			t.Fatal(err)
+		}
+		if pending != 0 || owed != 0 {
+			t.Errorf("%d holds left PENDING past expiry, %d refunds owed; want 0 and 0", pending, owed)
+		}
+		wantReserved(t, e, e.paidRooms(t)...)
+	})
+}
+
+// mixStep does one of the mix's follow-ups to a hold: 0 cancel it; 1 pay, then
+// cancel unless keep; 2 a failed payment; 3 walk away (the expiry job collects
+// it).
+func (e *env) mixStep(ctx context.Context, op int, keep bool, guest string, r domain.Reservation) error {
+	ignore := func(err error) error {
+		if errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrInvalidState) {
+			return nil // moved under us too many times, or already ended: both fine here
+		}
+		return err
+	}
+	checkout := func(outcome string) (string, error) { return e.pay.Checkout(ctx, r.PaymentOrderID, outcome) }
+	if r.PaymentOrderID == "" && (op == 1 || op == 2) {
+		return nil // expired before its order was stored: nothing to pay
+	}
+	switch op {
+	case 0: // cancel the hold
+		_, err := e.svc.Cancel(ctx, guest, r.ID)
+		return ignore(err)
+	case 1:
+		id, err := checkout("captured")
+		if err != nil {
+			return err
+		}
+		if _, err := e.svc.Pay(ctx, guest, r.ID, id); err != nil {
+			return ignore(err)
+		}
+		if keep {
+			return nil
+		}
+		_, err = e.svc.Cancel(ctx, guest, r.ID)
+		return ignore(err)
+	case 2:
+		id, err := checkout("failed")
+		if err != nil {
+			return err
+		}
+		_, err = e.svc.Pay(ctx, guest, r.ID, id)
+		return ignore(err)
+	}
+	return nil
+}
+
+// paidRooms is what each night should hold once every hold has expired: the
+// rooms of the PAID reservations.
+func (e *env) paidRooms(t *testing.T) []int {
+	t.Helper()
+	out := make([]int, e.checkIn.DaysUntil(e.checkOut))
+	rows, err := e.pool.Query(t.Context(), `SELECT check_in, check_out, rooms FROM reservations WHERE status = 'PAID'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			checkIn, checkOut time.Time
+			rooms             int
+		)
+		if err := rows.Scan(&checkIn, &checkOut, &rooms); err != nil {
+			t.Fatal(err)
+		}
+		from := e.checkIn.DaysUntil(domain.DateFromTime(checkIn))
+		to := e.checkIn.DaysUntil(domain.DateFromTime(checkOut))
+		for i := from; i < to; i++ {
+			out[i] += rooms
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // Lease lost mid-transaction: A reads the last room, then its lock expires

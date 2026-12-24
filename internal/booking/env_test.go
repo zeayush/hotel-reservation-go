@@ -8,13 +8,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 	"github.com/zeayush/hotel-reservation-go/internal/invariant"
 	"github.com/zeayush/hotel-reservation-go/internal/lock"
+	"github.com/zeayush/hotel-reservation-go/internal/payment"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/clock"
+	"github.com/zeayush/hotel-reservation-go/internal/refund"
 	"github.com/zeayush/hotel-reservation-go/internal/store/postgres"
 	"github.com/zeayush/hotel-reservation-go/internal/testutil"
 	"github.com/zeayush/hotel-reservation-go/internal/testutil/pgtest"
@@ -75,6 +78,8 @@ type envConfig struct {
 	nights      int
 	overbooking int
 	locker      lockerKind
+	policy      string
+	clock       *clock.Manual
 	edits       []func(*Config)
 	afterRead   func(*env)
 }
@@ -95,23 +100,36 @@ func withOverbooking(pct int) envOption { return func(c *envConfig) { c.overbook
 
 func withLocker(k lockerKind) envOption { return func(c *envConfig) { c.locker = k } }
 
+// withPolicy sets the room type's refund policy (default {"name":"full"}).
+func withPolicy(spec string) envOption { return func(c *envConfig) { c.policy = spec } }
+
+// withClock gives the service a manual clock, starting at the real now: the
+// database's now() (hold_expires_at) and the clock agree until a test moves it.
+func withClock() envOption {
+	return func(c *envConfig) { c.clock = clock.NewManual(time.Now()) }
+}
+
 type env struct {
 	svc      *Service
 	pg       *postgres.Store
 	pool     *pgxpool.Pool
+	pay      *payment.Fake
+	clock    *clock.Manual // nil unless withClock
 	locker   *lock.Memory  // nil unless memoryLocker
 	rdb      *redis.Client // nil unless redisLocker
+	loc      *time.Location
 	rt       domain.RoomType
 	checkIn  domain.Date
 	checkOut domain.Date
 }
 
-// newEnv creates a hotel in Kolkata with no overbooking (withOverbooking), a
-// room type at ₹6,000 a night, and `inventory` rooms on each of 3 nights
-// (withNights) starting 30 days from now.
+// newEnv creates a hotel in Kolkata (check-in 14:00) with no overbooking
+// (withOverbooking), a room type at ₹6,000 a night with a full refund
+// (withPolicy), and `inventory` rooms on each of 3 nights (withNights)
+// starting 30 days from now.
 func newEnv(t *testing.T, inventory int, opts ...envOption) *env {
 	t.Helper()
-	c := envConfig{nights: 3}
+	c := envConfig{nights: 3, policy: `{"name":"full"}`}
 	for _, o := range opts {
 		o(&c)
 	}
@@ -125,7 +143,7 @@ func newEnv(t *testing.T, inventory int, opts ...envOption) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt, err := pg.CreateRoomType(ctx, domain.RoomType{HotelID: h.ID, Name: "Deluxe", PricePaise: 600_000, RefundPolicy: json.RawMessage(`{"name":"full"}`)})
+	rt, err := pg.CreateRoomType(ctx, domain.RoomType{HotelID: h.ID, Name: "Deluxe", PricePaise: 600_000, RefundPolicy: json.RawMessage(c.policy)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +156,10 @@ func newEnv(t *testing.T, inventory int, opts ...envOption) *env {
 		t.Fatal(err)
 	}
 
-	e := &env{pg: pg, pool: pool, rt: rt, checkIn: checkIn, checkOut: checkIn.AddDays(c.nights)}
+	e := &env{
+		pg: pg, pool: pool, pay: payment.NewFake(), clock: c.clock, loc: loc,
+		rt: rt, checkIn: checkIn, checkOut: checkIn.AddDays(c.nights),
+	}
 
 	var locker lock.Locker
 	switch c.locker {
@@ -162,8 +183,60 @@ func newEnv(t *testing.T, inventory int, opts ...envOption) *env {
 	if c.afterRead != nil {
 		store = &hookStore{pgStore: pgStore{pg}, afterRead: func() { c.afterRead(e) }}
 	}
-	e.svc = New(Deps{Store: store, Locker: locker, Config: cfg})
+	deps := Deps{Store: store, Locker: locker, Payments: e.pay, Policies: refund.DefaultRegistry(), Config: cfg}
+	if c.clock != nil {
+		deps.Clock = c.clock
+	}
+	e.svc = New(deps)
 	return e
+}
+
+// checkinAt is check-in day at the hotel's 14:00, in Kolkata.
+func (e *env) checkinAt() time.Time { return domain.TimeOfDay{Hour: 14}.At(e.checkIn, e.loc) }
+
+// hold places a hold for guest and returns it, failing the test on an error.
+func (e *env) hold(t *testing.T, guest string) domain.Reservation {
+	t.Helper()
+	res, err := e.svc.Hold(t.Context(), e.request(guest, "k-"+guest))
+	if err != nil {
+		t.Fatalf("hold for %s: %v", guest, err)
+	}
+	if res.Reservation.PaymentOrderID == "" {
+		t.Fatalf("hold for %s has no payment order", guest)
+	}
+	return res.Reservation
+}
+
+// checkout pays r's order at the fake provider with outcome, as the guest
+// would on the checkout page, and returns the payment ID.
+func (e *env) checkout(t *testing.T, r domain.Reservation, outcome string) string {
+	t.Helper()
+	id, err := e.pay.Checkout(t.Context(), r.PaymentOrderID, outcome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// paid holds for guest and pays the hold.
+func (e *env) paid(t *testing.T, guest string) domain.Reservation {
+	t.Helper()
+	r := e.hold(t, guest)
+	res, err := e.svc.Pay(t.Context(), guest, r.ID, e.checkout(t, r, "captured"))
+	if err != nil || res.Outcome != PayPaid || res.Reservation.Status != domain.StatusPaid {
+		t.Fatalf("pay %s: %+v, %v", r.ID, res, err)
+	}
+	return res.Reservation
+}
+
+// reservation reads r from the database.
+func (e *env) reservation(t *testing.T, id uuid.UUID) domain.Reservation {
+	t.Helper()
+	r, err := e.pg.Reservation(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 // expireLocks drops every slot lock, as if every TTL had passed at once.

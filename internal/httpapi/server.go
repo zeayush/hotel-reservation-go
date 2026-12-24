@@ -44,6 +44,10 @@ type Deps struct {
 	PingPostgres PingFunc
 	PingRedis    PingFunc // nil: Redis not configured, never "degraded"
 
+	// FakeCheckout mounts POST /v1/dev/fake-checkout/{order_id}. Set it only
+	// with ENABLE_DEV_ENDPOINTS; nil leaves the route out.
+	FakeCheckout FakeCheckoutFunc
+
 	AdminKey       string
 	RequestTimeout time.Duration // default 10s
 }
@@ -56,11 +60,12 @@ type Server struct {
 }
 
 type handlers struct {
-	catalog  Catalog
-	rates    Rates
-	inv      Inventory
-	booking  Booking
-	health   *health
+	catalog      Catalog
+	rates        Rates
+	inv          Inventory
+	booking      Booking
+	fakeCheckout FakeCheckoutFunc
+	health       *health
 	errs     *errorWriter
 	draining func() bool
 }
@@ -87,13 +92,14 @@ func New(d Deps) *Server {
 	s := &Server{log: d.Log}
 	ew := &errorWriter{log: d.Log}
 	h := &handlers{
-		catalog:  d.Catalog,
-		rates:    d.Rates,
-		inv:      d.Inventory,
-		booking:  d.Booking,
-		health:   newHealth(d.PingPostgres, d.PingRedis, d.Clock),
-		errs:     ew,
-		draining: s.drain.Load,
+		catalog:      d.Catalog,
+		rates:        d.Rates,
+		inv:          d.Inventory,
+		booking:      d.Booking,
+		fakeCheckout: d.FakeCheckout,
+		health:       newHealth(d.PingPostgres, d.PingRedis, d.Clock),
+		errs:         ew,
+		draining:     s.drain.Load,
 	}
 
 	mux := http.NewServeMux()
@@ -130,15 +136,21 @@ func New(d Deps) *Server {
 	handle("GET /v1/room-types/{roomTypeID}/rates", h.getRates, admin)
 	handle("POST /v1/room-types/{roomTypeID}/slots", h.createSlots, admin)
 	handle("PATCH /v1/room-types/{roomTypeID}/slots/{date}", h.patchSlot, admin)
-	// TODO(booking, Day 5): DELETE /v1/admin/reservations/{id} (staff cancel).
+	handle("DELETE /v1/admin/reservations/{id}", h.staffCancel, admin)
 
 	// Guest.
 	handle("GET /v1/hotels/{hotelID}/availability", h.availability)
 	handle("POST /v1/reservations", h.createReservation, user)
 	handle("GET /v1/reservations", h.listReservations, user)
 	handle("GET /v1/reservations/{id}", h.getReservation, user)
-	// TODO(booking + payment, Day 5): DELETE /v1/reservations/{id},
-	// POST …/payment-order, POST …/payment, POST /v1/dev/fake-checkout/{order_id}.
+	handle("DELETE /v1/reservations/{id}", h.cancelReservation, user)
+	handle("POST /v1/reservations/{id}/payment-order", h.createPaymentOrder, user)
+	handle("POST /v1/reservations/{id}/payment", h.pay, user)
+
+	// Development only: the fake provider's checkout page (§6.2).
+	if d.FakeCheckout != nil {
+		handle("POST /v1/dev/fake-checkout/{orderID}", h.fakeCheckoutPay)
+	}
 
 	// Unmatched requests get the JSON envelope too, not the mux's plain-text
 	// "404 page not found". The cost: a wrong method on a known path is a 404

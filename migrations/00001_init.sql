@@ -103,6 +103,8 @@ CREATE TABLE reservations (
   refund_paise      BIGINT CHECK (refund_paise BETWEEN 0 AND amount_paise),
   refund_id         TEXT,                             -- the provider's id, once it accepted the refund
   refunded_at       TIMESTAMPTZ,
+  refund_attempts   INT NOT NULL DEFAULT 0,           -- N5: the refunds job's tries so far
+  refund_next_at    TIMESTAMPTZ,                      -- N5: when the job may try again
   idempotency_key   TEXT  NOT NULL,
   request_hash      BYTEA NOT NULL,                   -- sha256 of the canonical request
   source            TEXT NOT NULL DEFAULT 'direct' CHECK (source IN ('direct','waitlist')),
@@ -118,8 +120,8 @@ CREATE TABLE reservations (
   UNIQUE (guest_id, idempotency_key)                -- the book's idempotency key
 );
 CREATE INDEX reservations_expiring   ON reservations (hold_expires_at) WHERE status = 'PENDING';
-CREATE INDEX reservations_refund_due ON reservations (canceled_at)
-  WHERE status = 'CANCELED' AND refund_paise > 0 AND refund_id IS NULL;
+CREATE INDEX reservations_refund_due ON reservations (refund_next_at)
+  WHERE refund_paise > 0 AND refund_id IS NULL;     -- CANCELED, or a late payment (N4, N5)
 CREATE INDEX reservations_guest      ON reservations (guest_id, created_at DESC);
 CREATE INDEX reservations_room_dates ON reservations (room_type_id, check_in, check_out)
   WHERE status IN ('PENDING','PAID');                -- invariant check
