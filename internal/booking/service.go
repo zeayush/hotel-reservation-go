@@ -39,6 +39,10 @@ type Config struct {
 	HoldTTL              time.Duration // HOLD_TTL
 	HoldGrace            time.Duration // HOLD_GRACE: how long past its hold an unpaid reservation survives
 	OptimisticMaxRetries int           // OPTIMISTIC_MAX_RETRIES
+
+	PublicURL           string        // PUBLIC_URL: base of the pay and offer links
+	CheckinReminderLead time.Duration // CHECKIN_REMINDER_LEAD
+	HoldReminderLead    time.Duration // HOLD_REMINDER_LEAD
 }
 
 // DefaultConfig returns §11's defaults.
@@ -49,8 +53,16 @@ func DefaultConfig() Config {
 		HoldTTL:              10 * time.Minute,
 		HoldGrace:            time.Minute,
 		OptimisticMaxRetries: 5,
+		PublicURL:            "http://localhost:8081",
+		CheckinReminderLead:  24 * time.Hour,
+		HoldReminderLead:     2 * time.Minute,
 	}
 }
+
+// ReleaseFunc is told, after the commit, that r's rooms were given back
+// (cancel, reject, expire). main wires it to the waitlist promoter (§6.6);
+// booking can't import waitlist, which places holds through booking.
+type ReleaseFunc func(ctx context.Context, r domain.Reservation)
 
 // optimisticBackoff is the first optimistic retry's jitter ceiling; it doubles
 // per attempt: 10, 20, 40, 80, 160ms.
@@ -65,26 +77,28 @@ const listLimit = 50
 // Deps are the Service's collaborators. Store, Locker, Payments and Policies
 // are required.
 type Deps struct {
-	Store    Store
-	Locker   lock.Locker
-	Payments payment.Provider
-	Policies Policies
-	Clock    clock.Clock  // default clock.Real
-	IDs      ids.Gen      // default ids.V7
-	Config   Config       // zero fields are not defaulted: use DefaultConfig
-	Log      *slog.Logger // default discards
+	Store     Store
+	Locker    lock.Locker
+	Payments  payment.Provider
+	Policies  Policies
+	Clock     clock.Clock  // default clock.Real
+	IDs       ids.Gen      // default ids.V7
+	Config    Config       // zero fields are not defaulted: use DefaultConfig
+	Log       *slog.Logger // default discards
+	OnRelease ReleaseFunc  // optional: runs after every commit that freed rooms
 }
 
 // Service books rooms.
 type Service struct {
-	store    Store
-	locker   lock.Locker
-	payments payment.Provider
-	policies Policies
-	clock    clock.Clock
-	ids      ids.Gen
-	cfg      Config
-	log      *slog.Logger
+	store     Store
+	locker    lock.Locker
+	payments  payment.Provider
+	policies  Policies
+	clock     clock.Clock
+	ids       ids.Gen
+	cfg       Config
+	log       *slog.Logger
+	onRelease ReleaseFunc
 }
 
 // New returns a Service. It panics on a missing dependency, or a config that
@@ -107,7 +121,7 @@ func New(d Deps) *Service {
 	}
 	return &Service{
 		store: d.Store, locker: d.Locker, payments: d.Payments, policies: d.Policies,
-		clock: d.Clock, ids: d.IDs, cfg: d.Config, log: d.Log,
+		clock: d.Clock, ids: d.IDs, cfg: d.Config, log: d.Log, onRelease: d.OnRelease,
 	}
 }
 

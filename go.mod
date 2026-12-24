@@ -13,4 +13,7 @@ require (
 	github.com/testcontainers/testcontainers-go v0.40.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.40.0
 	github.com/testcontainers/testcontainers-go/modules/redis v0.40.0
+	// notification-system-go's SDK (F20). Tag it first: `git tag pkg/client/v0.1.0`
+	// in that repo (§7). Never commit a replace; use an uncommitted go.work.
+	github.com/zeayush/notification-system-go/pkg/client v0.1.0
 )

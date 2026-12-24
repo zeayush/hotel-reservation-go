@@ -60,6 +60,7 @@ type harness struct {
 	rates           *fakeRates
 	inv             *fakeInventory
 	booking         *fakeBooking
+	waitlist        *fakeWaitlist
 	clock           *clock.Manual
 	pgErr, redisErr error
 }
@@ -67,11 +68,12 @@ type harness struct {
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	h := &harness{
-		catalog: &fakeCatalog{t: t},
-		rates:   &fakeRates{t: t},
-		inv:     &fakeInventory{t: t},
-		booking: &fakeBooking{t: t},
-		clock:   clock.NewManual(time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)),
+		catalog:  &fakeCatalog{t: t},
+		rates:    &fakeRates{t: t},
+		inv:      &fakeInventory{t: t},
+		booking:  &fakeBooking{t: t},
+		waitlist: &fakeWaitlist{t: t},
+		clock:    clock.NewManual(time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)),
 	}
 	h.srv = New(Deps{
 		Log:            slog.New(slog.DiscardHandler),
@@ -81,6 +83,7 @@ func newHarness(t *testing.T) *harness {
 		Rates:          h.rates,
 		Inventory:      h.inv,
 		Booking:        h.booking,
+		Waitlist:       h.waitlist,
 		PingPostgres:   func(context.Context) error { return h.pgErr },
 		PingRedis:      func(context.Context) error { return h.redisErr },
 		AdminKey:       testAdminKey,

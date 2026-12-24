@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 	"github.com/zeayush/hotel-reservation-go/internal/lock"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/logging"
@@ -64,11 +62,6 @@ func (s *Service) hold(ctx context.Context, req HoldRequest) (HoldResult, error)
 	if req.RoomTypeID <= 0 {
 		return HoldResult{}, domain.Invalid("room_type_id", "must be a positive integer")
 	}
-	if req.WaitlistEntryID != uuid.Nil {
-		// TODO(store/postgres/waitlist.go, Day 6): MarkOffered in holdTx (N6).
-		// Until then a waitlist hold would commit without its offer.
-		return HoldResult{}, errors.New("booking: waitlist holds are not supported yet")
-	}
 	rt, hotel, err := s.store.RoomType(ctx, req.RoomTypeID)
 	if err != nil {
 		return HoldResult{}, fmt.Errorf("hold: room type %d: %w", req.RoomTypeID, err)
@@ -95,17 +88,17 @@ func (s *Service) hold(ctx context.Context, req HoldRequest) (HoldResult, error)
 	if res, ok, err := s.replay(ctx, r); ok || err != nil {
 		return res, err
 	}
-	return s.lockedHold(ctx, r, ttl)
+	return s.lockedHold(ctx, r, ttl, hotel.Name)
 }
 
 // lockedHold is steps 4-6 of Hold.
-func (s *Service) lockedHold(ctx context.Context, r domain.Reservation, ttl time.Duration) (HoldResult, error) {
+func (s *Service) lockedHold(ctx context.Context, r domain.Reservation, ttl time.Duration, hotelName string) (HoldResult, error) {
 	lease, err := s.locker.AcquireAll(ctx, lock.Keys(r.RoomTypeID, r.Nights()),
 		lock.AcquireOptions{TTL: s.cfg.LockTTL, Wait: s.cfg.LockWait})
 	switch {
 	case errors.Is(err, lock.ErrUnavailable):
 		s.log.WarnContext(ctx, "lock backend unavailable; optimistic fallback", logging.Err(err))
-		return s.optimisticHold(ctx, r, ttl)
+		return s.optimisticHold(ctx, r, ttl, hotelName)
 	case errors.Is(err, lock.ErrNotAcquired):
 		// A duplicate of a slow original waits on the original's lock. If the
 		// original has committed by now, replay it rather than answer 409.
@@ -118,7 +111,7 @@ func (s *Service) lockedHold(ctx context.Context, r domain.Reservation, ttl time
 	}
 	defer s.release(ctx, lease)
 
-	res, err := s.holdTx(ctx, r, ttl)
+	res, err := s.holdTx(ctx, r, ttl, hotelName)
 	if errors.Is(err, errVersionConflict) {
 		// Under the lock, a conflict means another writer changed a slot
 		// without it: an admin resize, a release, or a holder whose lock had
@@ -127,7 +120,7 @@ func (s *Service) lockedHold(ctx context.Context, r domain.Reservation, ttl time
 		s.log.InfoContext(ctx, "version conflict under the slot lock; retrying optimistically",
 			slog.String(logging.KeyReservationID, r.ID.String()), logging.Token(lease.Token()))
 		s.release(ctx, lease) // don't hold the lock through the retries
-		return s.optimisticHold(ctx, r, ttl)
+		return s.optimisticHold(ctx, r, ttl, hotelName)
 	}
 	return res, err
 }
@@ -135,9 +128,9 @@ func (s *Service) lockedHold(ctx context.Context, r domain.Reservation, ttl time
 // optimisticHold is the hold without the lock: the transaction in a retry
 // loop with full-jitter backoff (F12). Used when Redis is down, and after a
 // version conflict under the lock.
-func (s *Service) optimisticHold(ctx context.Context, r domain.Reservation, ttl time.Duration) (HoldResult, error) {
+func (s *Service) optimisticHold(ctx context.Context, r domain.Reservation, ttl time.Duration, hotelName string) (HoldResult, error) {
 	for attempt := range s.cfg.OptimisticMaxRetries {
-		res, err := s.holdTx(ctx, r, ttl)
+		res, err := s.holdTx(ctx, r, ttl, hotelName)
 		if !errors.Is(err, errVersionConflict) {
 			return res, err
 		}
@@ -149,8 +142,8 @@ func (s *Service) optimisticHold(ctx context.Context, r domain.Reservation, ttl 
 }
 
 // holdTx is one attempt, in one transaction, in the global lock order:
-// reservation row, then inventory rows.
-func (s *Service) holdTx(ctx context.Context, r domain.Reservation, ttl time.Duration) (HoldResult, error) {
+// reservation row, then inventory rows, then the waitlist entry row.
+func (s *Service) holdTx(ctx context.Context, r domain.Reservation, ttl time.Duration, hotelName string) (HoldResult, error) {
 	nights := r.Nights()
 	var stored domain.Reservation
 	err := s.store.WithTx(ctx, func(tx Tx) error {
@@ -189,10 +182,18 @@ func (s *Service) holdTx(ctx context.Context, r domain.Reservation, ttl time.Dur
 			return errVersionConflict // RowsAffected is the only signal
 		}
 
-		// TODO(store/postgres/notifications.go, Day 6): queue booking_held now
-		// and hold_expiring at hold_expires_at - lead, payload frozen (N8).
+		if r.Source == domain.SourceWaitlist {
+			// N6: the offer and its hold commit together, or neither does.
+			ok, err := tx.MarkOffered(ctx, r.WaitlistEntryID, got.ID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("entry %s: %w", r.WaitlistEntryID, domain.ErrWaitlistEntryNotWaiting)
+			}
+		}
 		stored = got
-		return nil
+		return s.queueHeld(ctx, tx, got, hotelName)
 	})
 	switch {
 	case errors.Is(err, errReplay):

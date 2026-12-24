@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -56,9 +57,36 @@ type Config struct {
 	// for (F3; the book's two years).
 	InventoryWindowDays int
 
-	PG      PGConfig
-	Redis   RedisConfig
-	Booking BookingConfig
+	PG       PGConfig
+	Redis    RedisConfig
+	Booking  BookingConfig
+	Waitlist WaitlistConfig
+	Notify   NotifyConfig
+}
+
+// WaitlistConfig tunes the waitlist (§6.6).
+type WaitlistConfig struct {
+	// OfferTTL is how long an offered guest has to pay.
+	OfferTTL time.Duration
+}
+
+// Notifier values.
+const (
+	NotifierLog  = "log"
+	NotifierHTTP = "http"
+)
+
+// NotifyConfig configures the notifications (§7).
+type NotifyConfig struct {
+	// Notifier is "log" (write them to the log) or "http"
+	// (notification-system-go).
+	Notifier string
+	BaseURL  string
+	APIKey   Secret
+	// PublicURL is the base of the pay and offer links in notifications.
+	PublicURL           string
+	CheckinReminderLead time.Duration
+	HoldReminderLead    time.Duration
 }
 
 // BookingConfig tunes the hold path (§5).
@@ -109,6 +137,17 @@ func Load(getenv func(string) string) (Config, error) {
 			HoldGrace:            r.dur("HOLD_GRACE", time.Minute),
 			OptimisticMaxRetries: r.int("OPTIMISTIC_MAX_RETRIES", 5),
 		},
+		Waitlist: WaitlistConfig{
+			OfferTTL: r.dur("WAITLIST_OFFER_TTL", 30*time.Minute),
+		},
+		Notify: NotifyConfig{
+			Notifier:            strings.ToLower(r.str("NOTIFIER", NotifierLog)),
+			BaseURL:             r.str("NOTIFY_BASE_URL", ""),
+			APIKey:              Secret(r.str("NOTIFY_API_KEY", "")),
+			PublicURL:           strings.TrimRight(r.str("PUBLIC_URL", "http://localhost:8081"), "/"),
+			CheckinReminderLead: r.dur("CHECKIN_REMINDER_LEAD", 24*time.Hour),
+			HoldReminderLead:    r.dur("HOLD_REMINDER_LEAD", 2*time.Minute),
+		},
 	}
 
 	level := r.str("LOG_LEVEL", "info")
@@ -140,6 +179,10 @@ func Load(getenv func(string) string) (Config, error) {
 		r.fail("INVENTORY_WINDOW_DAYS", "want 1..3650, got %d", n)
 	}
 	validateBooking(r, c.Booking)
+	if t := c.Waitlist.OfferTTL; t < time.Minute || t > 24*time.Hour {
+		r.fail("WAITLIST_OFFER_TTL", "want 1m..24h, got %s", t)
+	}
+	validateNotify(r, c.Notify, c.Booking.HoldTTL)
 
 	if err := r.err(); err != nil {
 		return Config{}, fmt.Errorf("config:\n%w", err)
@@ -163,4 +206,33 @@ func validateBooking(r *reader, b BookingConfig) {
 	if n := b.OptimisticMaxRetries; n < 1 || n > 20 {
 		r.fail("OPTIMISTIC_MAX_RETRIES", "want 1..20, got %d", n)
 	}
+}
+
+func validateNotify(r *reader, n NotifyConfig, holdTTL time.Duration) {
+	switch n.Notifier {
+	case NotifierLog:
+	case NotifierHTTP:
+		if !isHTTPURL(n.BaseURL) {
+			r.fail("NOTIFY_BASE_URL", "NOTIFIER=http needs an http(s) URL, got %q", n.BaseURL)
+		}
+		if n.APIKey.Reveal() == "" {
+			r.fail("NOTIFY_API_KEY", "NOTIFIER=http needs it")
+		}
+	default:
+		r.fail("NOTIFIER", "want log or http, got %q", n.Notifier)
+	}
+	if !isHTTPURL(n.PublicURL) {
+		r.fail("PUBLIC_URL", "want an http(s) URL, got %q", n.PublicURL)
+	}
+	if d := n.CheckinReminderLead; d < 0 || d > 7*24*time.Hour {
+		r.fail("CHECKIN_REMINDER_LEAD", "want 0..168h, got %s", d)
+	}
+	if d := n.HoldReminderLead; d < 0 || d >= holdTTL {
+		r.fail("HOLD_REMINDER_LEAD", "want 0 up to HOLD_TTL (%s), got %s", holdTTL, d)
+	}
+}
+
+func isHTTPURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }

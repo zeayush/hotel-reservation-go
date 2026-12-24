@@ -156,6 +156,34 @@ func TestPatchSlot_GrewAndErrors(t *testing.T) {
 	}
 }
 
+func TestPatchSlot_GrowCallsTheHookOnlyWhenItGrew(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	d := domain.NewDate(2026, 12, 24)
+
+	type call struct {
+		rt       int64
+		from, to domain.Date
+	}
+	var calls []call
+	hook := WithOnGrow(func(_ context.Context, rt int64, from, to domain.Date) {
+		calls = append(calls, call{rt, from, to})
+	})
+
+	if _, err := New(&fakeStore{patchPrev: 2}, clock.NewManual(t0), DefaultWindowDays, hook).PatchSlot(ctx, 7, d, 4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(&fakeStore{patchPrev: 4}, clock.NewManual(t0), DefaultWindowDays, hook).PatchSlot(ctx, 7, d, 4); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = New(&fakeStore{patchErr: domain.ErrBelowReserved}, clock.NewManual(t0), DefaultWindowDays, hook).PatchSlot(ctx, 7, d, 9)
+
+	want := []call{{7, d, d.AddDays(1)}}
+	if len(calls) != 1 || calls[0] != want[0] {
+		t.Errorf("hook calls = %+v, want %+v", calls, want)
+	}
+}
+
 func TestFillWindow_PassesTheClockAndWindow(t *testing.T) {
 	t.Parallel()
 	f := &fakeStore{}

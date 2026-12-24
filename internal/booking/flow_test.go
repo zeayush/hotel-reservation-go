@@ -78,6 +78,11 @@ func TestPay_HoldThenPay(t *testing.T) {
 	if err != nil || again.Outcome != PayPaid || !again.Reservation.UpdatedAt.Equal(got.UpdatedAt) {
 		t.Errorf("same payment again = %+v, %v; want PAID, unchanged", again, err)
 	}
+	wantKinds(t, e, r.ID, domain.KindBookingHeld, domain.KindHoldExpiring,
+		domain.KindBookingConfirmed, domain.KindCheckinReminder)
+	if ids := e.releasedIDs(); len(ids) != 0 {
+		t.Errorf("OnRelease called for %v; a payment frees nothing", ids)
+	}
 	e.wantNoViolations(t)
 }
 
@@ -93,6 +98,10 @@ func TestPay_FailedPaymentRejectsAndFreesTheRoom(t *testing.T) {
 		t.Errorf("after a failed payment: %s (%s)", got.Status, got.CancelReason)
 	}
 	wantReserved(t, e, 0, 0, 0)
+	wantKinds(t, e, r.ID, domain.KindBookingHeld, domain.KindHoldExpiring) // no template for REJECTED
+	if ids := e.releasedIDs(); len(ids) != 1 || ids[0] != r.ID {
+		t.Errorf("OnRelease calls = %v, want [%s]", ids, r.ID)
+	}
 	e.hold(t, "u_2") // the room is free again
 	e.wantNoViolations(t)
 }
@@ -154,6 +163,10 @@ func TestExpire_UnpaidHoldIsCanceled(t *testing.T) {
 	if n, _ := e.svc.ExpireHolds(t.Context()); n != 0 {
 		t.Errorf("second run expired %d, want 0", n)
 	}
+	wantKinds(t, e, r.ID, domain.KindBookingHeld, domain.KindHoldExpiring, domain.KindHoldExpired)
+	if ids := e.releasedIDs(); len(ids) != 1 || ids[0] != r.ID {
+		t.Errorf("OnRelease calls = %v, want [%s] once", ids, r.ID)
+	}
 	e.wantNoViolations(t)
 }
 
@@ -200,6 +213,8 @@ func TestPay_AfterExpiryIsRefundedInFull(t *testing.T) {
 	if err != nil || again.Outcome != PayLateRefunded || e.pay.Refunded(pay) != r.AmountPaise {
 		t.Errorf("late payment again = %+v, %v; want the same answer and no second refund", again, err)
 	}
+	wantKinds(t, e, r.ID, domain.KindBookingHeld, domain.KindHoldExpiring, domain.KindHoldExpired,
+		domain.KindLatePaymentRefunded)
 }
 
 func TestCancel_PendingIsCanceledWithoutRefund(t *testing.T) {
@@ -218,6 +233,10 @@ func TestCancel_PendingIsCanceledWithoutRefund(t *testing.T) {
 		t.Errorf("cancel again = %+v, %v; want the canceled reservation", again, err)
 	}
 	wantReserved(t, e, 0, 0, 0) // released once
+	wantKinds(t, e, r.ID, domain.KindBookingHeld, domain.KindHoldExpiring, domain.KindBookingCancelled)
+	if ids := e.releasedIDs(); len(ids) != 1 {
+		t.Errorf("OnRelease calls = %v, want one", ids)
+	}
 	e.wantNoViolations(t)
 }
 
@@ -345,6 +364,8 @@ func TestStaffCancel_RefundsInFull(t *testing.T) {
 		t.Errorf("staff cancel = %+v, %v", res, err)
 	}
 	wantReserved(t, e, 0, 0, 0)
+	wantKinds(t, e, r.ID, domain.KindBookingHeld, domain.KindHoldExpiring, domain.KindBookingConfirmed,
+		domain.KindCheckinReminder, domain.KindBookingCancelled, domain.KindRefundProcessed)
 }
 
 // §17: a cancel racing a payment. Conditional updates: one wins, the other

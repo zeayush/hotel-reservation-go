@@ -105,6 +105,51 @@ func TestLoad_Booking(t *testing.T) {
 	}
 }
 
+func TestLoad_WaitlistAndNotify(t *testing.T) {
+	t.Parallel()
+	c, err := Load(env(valid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := c.Notify
+	if c.Waitlist.OfferTTL != 30*time.Minute || n.Notifier != NotifierLog || n.PublicURL != "http://localhost:8081" ||
+		n.CheckinReminderLead != 24*time.Hour || n.HoldReminderLead != 2*time.Minute {
+		t.Errorf("defaults: waitlist %+v, notify %+v", c.Waitlist, n)
+	}
+
+	tests := []struct {
+		name string
+		set  map[string]string
+		want string // "" = valid
+	}{
+		{"http notifier", map[string]string{"NOTIFIER": "http", "NOTIFY_BASE_URL": "http://localhost:8080", "NOTIFY_API_KEY": "k"}, ""},
+		{"http without url", map[string]string{"NOTIFIER": "http", "NOTIFY_API_KEY": "k"}, "NOTIFY_BASE_URL"},
+		{"http without key", map[string]string{"NOTIFIER": "HTTP", "NOTIFY_BASE_URL": "http://localhost:8080"}, "NOTIFY_API_KEY"},
+		{"unknown notifier", map[string]string{"NOTIFIER": "smtp"}, "NOTIFIER"},
+		{"bad public url", map[string]string{"PUBLIC_URL": "localhost:8081"}, "PUBLIC_URL"},
+		{"public url slash", map[string]string{"PUBLIC_URL": "https://hotel.example/"}, ""},
+		{"offer too short", map[string]string{"WAITLIST_OFFER_TTL": "10s"}, "WAITLIST_OFFER_TTL"},
+		{"no reminders", map[string]string{"CHECKIN_REMINDER_LEAD": "0s", "HOLD_REMINDER_LEAD": "0s"}, ""},
+		{"hold lead past ttl", map[string]string{"HOLD_REMINDER_LEAD": "10m"}, "HOLD_REMINDER_LEAD"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := valid()
+			for k, v := range tt.set {
+				e[k] = v
+			}
+			_, err := Load(env(e))
+			switch {
+			case tt.want == "" && err != nil:
+				t.Errorf("want valid, got %v", err)
+			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
+				t.Errorf("want an error on %s, got %v", tt.want, err)
+			}
+		})
+	}
+}
+
 func TestSecret_NeverPrints(t *testing.T) {
 	t.Parallel()
 	s := Secret("hunter2-hunter2-hunter2")

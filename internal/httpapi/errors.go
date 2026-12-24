@@ -83,6 +83,8 @@ func classify(err error) apiError {
 		return ae
 	case errors.Is(err, errLatePayment):
 		return e(http.StatusConflict, "INVALID_STATE", errLatePayment.Error())
+	case errors.Is(err, domain.ErrWaitlistEntryNotWaiting):
+		return e(http.StatusConflict, "INVALID_STATE", domain.ErrWaitlistEntryNotWaiting.Error())
 	case errors.Is(err, domain.ErrInvalidState):
 		return e(http.StatusConflict, "INVALID_STATE", domain.ErrInvalidState.Error())
 	case errors.Is(err, domain.ErrCancellationNotAllowed):

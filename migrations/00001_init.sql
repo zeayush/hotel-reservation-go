@@ -145,9 +145,11 @@ CREATE TABLE waitlist_entries (
   updated_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (check_out > check_in),
   CHECK (check_out - check_in <= 30),
-  CHECK (status <> 'OFFERED' OR offered_reservation_id IS NOT NULL),
-  UNIQUE (guest_id, room_type_id, check_in, check_out)                    -- no duplicate queue entries
+  CHECK (status <> 'OFFERED' OR offered_reservation_id IS NOT NULL)
 );
+-- One live entry per guest and stay; a guest whose entry lapsed can join again.
+CREATE UNIQUE INDEX waitlist_active ON waitlist_entries (guest_id, room_type_id, check_in, check_out)
+  WHERE status IN ('WAITING','OFFERED');
 CREATE INDEX waitlist_fifo ON waitlist_entries (room_type_id, created_at) WHERE status = 'WAITING';
 
 ALTER TABLE reservations
@@ -166,7 +168,7 @@ CREATE TABLE notifications (
   payload           JSONB NOT NULL,                   -- frozen when queued
   status            notification_status NOT NULL DEFAULT 'PENDING',
   attempts          INT NOT NULL DEFAULT 0,
-  next_attempt_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  next_attempt_at   TIMESTAMPTZ NOT NULL,             -- send_at when queued; pushed out by each claim
   external_id       TEXT,
   last_error        TEXT,
   created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),

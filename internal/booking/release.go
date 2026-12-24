@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 )
@@ -29,7 +30,18 @@ func releaseTx(ctx context.Context, tx Tx, r domain.Reservation) error {
 	return nil
 }
 
-// released runs after a transaction that freed r's rooms has committed.
-//
-// TODO(waitlist, Day 6): run the promoter for r's room type and nights (§6.6).
-func (s *Service) released(_ context.Context, _ domain.Reservation) {}
+// promoteTimeout bounds the promoter run after a release. It runs detached
+// from the request: the guest who freed the rooms has their answer either way,
+// and the waitlist job is the safety net (§6.6).
+const promoteTimeout = 10 * time.Second
+
+// released runs after a transaction that freed r's rooms has committed: the
+// waitlist promoter, wired in main (OnRelease).
+func (s *Service) released(ctx context.Context, r domain.Reservation) {
+	if s.onRelease == nil {
+		return
+	}
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), promoteTimeout)
+	defer cancel()
+	s.onRelease(pctx, r)
+}

@@ -82,6 +82,9 @@ func isCheckViolation(err error, constraint string) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == codeCheckViolation && pgErr.ConstraintName == constraint
 }
 
+// isNoRows reports whether a single-row query matched nothing.
+func isNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
+
 func isDomain(err error) bool {
 	var ve *domain.ValidationError
 	return errors.Is(err, domain.ErrNotFound) ||

@@ -28,9 +28,11 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/booking"
 	"github.com/zeayush/hotel-reservation-go/internal/catalog"
 	"github.com/zeayush/hotel-reservation-go/internal/config"
+	"github.com/zeayush/hotel-reservation-go/internal/domain"
 	"github.com/zeayush/hotel-reservation-go/internal/httpapi"
 	"github.com/zeayush/hotel-reservation-go/internal/inventory"
 	"github.com/zeayush/hotel-reservation-go/internal/lock"
+	"github.com/zeayush/hotel-reservation-go/internal/notify"
 	"github.com/zeayush/hotel-reservation-go/internal/payment"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/clock"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/ids"
@@ -38,7 +40,9 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/platform/run"
 	"github.com/zeayush/hotel-reservation-go/internal/rates"
 	"github.com/zeayush/hotel-reservation-go/internal/refund"
+	"github.com/zeayush/hotel-reservation-go/internal/reminders"
 	"github.com/zeayush/hotel-reservation-go/internal/store/postgres"
+	"github.com/zeayush/hotel-reservation-go/internal/waitlist"
 	"github.com/zeayush/hotel-reservation-go/migrations"
 )
 
@@ -97,6 +101,8 @@ const (
 	expiryEvery          = 15 * time.Second
 	refundsEvery         = time.Minute
 	inventoryWindowEvery = time.Hour
+	remindersEvery       = 5 * time.Second
+	waitlistEvery        = time.Minute
 )
 
 func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
@@ -114,9 +120,24 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	defer func() { _ = rdb.Close() }()
 
+	notifier, err := newNotifier(cfg.Notify, log)
+	if err != nil {
+		return err
+	}
+
 	clk := clock.Real{}
 	store := postgres.New(pool)
-	inv := inventory.New(store, clk, cfg.InventoryWindowDays)
+
+	// booking and the waitlist need each other: a release runs the promoter,
+	// and the promoter holds through booking. wl is set before any request or
+	// job can release rooms.
+	var wl *waitlist.Service
+	inv := inventory.New(store, clk, cfg.InventoryWindowDays,
+		inventory.WithOnGrow(func(ctx context.Context, rt int64, from, to domain.Date) {
+			if _, err := wl.Promote(ctx, rt, from, to); err != nil {
+				log.WarnContext(ctx, "promoter after slot grew failed; the waitlist job will retry", logging.Err(err))
+			}
+		}))
 
 	// The fake is the only provider (§6.2): in memory, lost on restart.
 	payments := payment.NewFake()
@@ -134,9 +155,22 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			HoldTTL:              cfg.Booking.HoldTTL,
 			HoldGrace:            cfg.Booking.HoldGrace,
 			OptimisticMaxRetries: cfg.Booking.OptimisticMaxRetries,
+			PublicURL:            cfg.Notify.PublicURL,
+			CheckinReminderLead:  cfg.Notify.CheckinReminderLead,
+			HoldReminderLead:     cfg.Notify.HoldReminderLead,
 		},
-		Log: log,
+		Log:       log,
+		OnRelease: func(ctx context.Context, r domain.Reservation) { wl.AfterRelease(ctx, r) },
 	})
+	wl = waitlist.New(waitlist.Deps{
+		Store:    waitlistStore{store},
+		Booking:  bookings,
+		Clock:    clk,
+		IDs:      ids.V7{},
+		OfferTTL: cfg.Waitlist.OfferTTL,
+		Log:      log,
+	})
+	sender := reminders.New(store, notifier, clk, log)
 
 	var fakeCheckout httpapi.FakeCheckoutFunc
 	if cfg.DevEndpoints {
@@ -151,6 +185,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Rates:          rates.New(store),
 		Inventory:      inv,
 		Booking:        bookings,
+		Waitlist:       wl,
 		PingPostgres:   store.Ping,
 		PingRedis:      func(ctx context.Context) error { return rdb.Ping(ctx).Err() },
 		FakeCheckout:   fakeCheckout,
@@ -187,7 +222,21 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}
 		return err
 	})
-	// TODO(Day 6): reminders, waitlist.
+	every("reminders", remindersEvery, func(ctx context.Context) error {
+		res, err := sender.Run(ctx)
+		if res != (reminders.Result{}) {
+			log.Info("notifications", slog.Int("sent", res.Sent), slog.Int("skipped", res.Skipped),
+				slog.Int("failed", res.Failed), slog.Int("retrying", res.Retrying))
+		}
+		return err
+	})
+	every("waitlist", waitlistEvery, func(ctx context.Context) error {
+		n, err := wl.PromoteAll(ctx)
+		if n > 0 {
+			log.Info("waitlist offers made", slog.Int("count", n))
+		}
+		return err
+	})
 
 	return srv.Run(ctx, cfg.HTTPAddr, cfg.ShutdownDrain)
 }
@@ -199,6 +248,27 @@ type bookingStore struct{ *postgres.Store }
 
 func (s bookingStore) WithTx(ctx context.Context, fn func(booking.Tx) error) error {
 	return s.Store.WithTx(ctx, func(tx *postgres.Tx) error { return fn(tx) })
+}
+
+// waitlistStore adapts *postgres.Store to waitlist.Store, as bookingStore does.
+type waitlistStore struct{ *postgres.Store }
+
+func (s waitlistStore) WithTx(ctx context.Context, fn func(waitlist.Tx) error) error {
+	return s.Store.WithTx(ctx, func(tx *postgres.Tx) error { return fn(tx) })
+}
+
+// newNotifier picks NOTIFIER's notify.Notifier.
+func newNotifier(c config.NotifyConfig, log *slog.Logger) (notify.Notifier, error) {
+	if c.Notifier != config.NotifierHTTP {
+		log.Info("notifications go to the log (NOTIFIER=log)")
+		return notify.NewLog(log), nil
+	}
+	n, err := notify.NewHTTP(c.BaseURL, c.APIKey.Reveal())
+	if err != nil {
+		return nil, fmt.Errorf("notifier: %w", err)
+	}
+	log.Info("notifications go to notification-system-go", slog.String("base_url", c.BaseURL))
+	return n, nil
 }
 
 // openPool connects to Postgres and pings it. withStatementTimeout sets the

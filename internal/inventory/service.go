@@ -23,21 +23,37 @@ const (
 	DefaultWindowDays = 730
 )
 
+// GrowFunc is told when a patch added rooms to the nights [from, to) of room
+// type rt: the waitlist promoter (§6.6). It runs after the change is
+// committed and reports its own errors.
+type GrowFunc func(ctx context.Context, rt int64, from, to domain.Date)
+
+// Option configures a Service.
+type Option func(*Service)
+
+// WithOnGrow sets the GrowFunc PatchSlot calls when a slot grows.
+func WithOnGrow(fn GrowFunc) Option { return func(s *Service) { s.onGrow = fn } }
+
 // Service is the inventory service.
 type Service struct {
 	store      Store
 	clock      clock.Clock
 	windowDays int
+	onGrow     GrowFunc
 }
 
 // New returns a Service whose window job keeps windowDays nights of slots
 // ahead of each hotel's today. It panics on a nil dependency or a
 // non-positive window: that is a wiring bug.
-func New(s Store, c clock.Clock, windowDays int) *Service {
+func New(s Store, c clock.Clock, windowDays int, opts ...Option) *Service {
 	if s == nil || c == nil || windowDays <= 0 {
 		panic("inventory.New: nil dependency or non-positive window")
 	}
-	return &Service{store: s, clock: c, windowDays: windowDays}
+	svc := &Service{store: s, clock: c, windowDays: windowDays}
+	for _, o := range opts {
+		o(svc)
+	}
+	return svc
 }
 
 // SlotsResult reports what CreateSlots did.
@@ -91,9 +107,8 @@ type PatchResult struct {
 func (p PatchResult) Grew() bool { return p.Total > p.Previous }
 
 // PatchSlot sets one night's total inventory. A total whose capacity is below
-// the rooms already reserved is domain.ErrBelowReserved.
-//
-// TODO(waitlist, Day 6): when the result Grew, run the promoter for the night.
+// the rooms already reserved is domain.ErrBelowReserved. When the night grew,
+// the GrowFunc offers it to the waitlist.
 func (s *Service) PatchSlot(ctx context.Context, rt int64, night domain.Date, total int) (PatchResult, error) {
 	if night.IsZero() {
 		return PatchResult{}, domain.Invalid("date", "is required")
@@ -105,7 +120,11 @@ func (s *Service) PatchSlot(ctx context.Context, rt int64, night domain.Date, to
 	if err != nil {
 		return PatchResult{}, fmt.Errorf("patch slot: %w", err)
 	}
-	return PatchResult{Previous: prev, Total: total}, nil
+	res := PatchResult{Previous: prev, Total: total}
+	if res.Grew() && s.onGrow != nil {
+		s.onGrow(ctx, rt, night, night.AddDays(1))
+	}
+	return res, nil
 }
 
 // FillWindow creates the slots each hotel is missing for the next windowDays

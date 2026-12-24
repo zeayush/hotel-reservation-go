@@ -93,21 +93,31 @@ func (s *Service) alreadyRecorded(r domain.Reservation) PayResult {
 // captured is PENDING → PAID; or, if the hold has lapsed, a late payment that
 // is refunded in full (N4).
 func (s *Service) captured(ctx context.Context, r domain.Reservation, paymentID string) (PayResult, error) {
+	// The messages name the hotel and room type; read them before the
+	// transaction. A deleted one still confirms a reservation made before.
+	rt, hotel, err := s.store.RoomTypeIncludingDeleted(ctx, r.RoomTypeID)
+	if err != nil {
+		return PayResult{}, fmt.Errorf("pay %s: room type %d: %w", r.ID, r.RoomTypeID, err)
+	}
 	var (
 		got  domain.Reservation
 		late bool
 	)
-	err := s.store.WithTx(ctx, func(tx Tx) error {
+	err = s.store.WithTx(ctx, func(tx Tx) error {
 		paid, ok, err := tx.MarkPaid(ctx, r.ID, paymentID)
-		if err != nil || ok {
-			// TODO(notify, Day 6): queue booking_confirmed now and
-			// checkin_reminder at check-in − lead; a waitlist entry becomes
-			// FULFILLED.
-			got = paid
+		if err != nil {
 			return err
 		}
+		if ok {
+			got = paid
+			if err := s.queuePaid(ctx, tx, paid, rt, hotel); err != nil {
+				return err
+			}
+			return endOffer(ctx, tx, paid, domain.WaitlistFulfilled)
+		}
 		// No longer PENDING: expired, canceled or rejected while the guest
-		// paid. Record the payment, so the refund is retried until it lands.
+		// paid. Record the payment, so the refund is retried until it lands;
+		// late_payment_refunded is queued when it does.
 		rec, ok, err := tx.RecordLatePayment(ctx, r.ID, paymentID)
 		if err != nil {
 			return err
@@ -115,7 +125,6 @@ func (s *Service) captured(ctx context.Context, r domain.Reservation, paymentID 
 		if !ok {
 			return errNoChange
 		}
-		// TODO(notify, Day 6): queue late_payment_refunded.
 		got, late = rec, true
 		return nil
 	})
@@ -159,7 +168,11 @@ func (s *Service) failed(ctx context.Context, r domain.Reservation) (PayResult, 
 			return errNoChange
 		}
 		got = rej
-		return releaseTx(ctx, tx, rej)
+		if err := releaseTx(ctx, tx, rej); err != nil {
+			return err
+		}
+		// No REJECTED template yet (§19): nothing is queued.
+		return endOffer(ctx, tx, rej, domain.WaitlistCanceled)
 	})
 	switch {
 	case errors.Is(err, errNoChange):

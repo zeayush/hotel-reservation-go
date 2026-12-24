@@ -285,9 +285,11 @@ CREATE TABLE waitlist_entries (                     -- F19
   created_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (check_out > check_in),
-  CHECK (status <> 'OFFERED' OR offered_reservation_id IS NOT NULL),
-  UNIQUE (guest_id, room_type_id, check_in, check_out)
+  CHECK (status <> 'OFFERED' OR offered_reservation_id IS NOT NULL)
 );
+-- One live entry per guest and stay; a guest whose entry lapsed can join again.
+CREATE UNIQUE INDEX waitlist_active ON waitlist_entries (guest_id, room_type_id, check_in, check_out)
+  WHERE status IN ('WAITING','OFFERED');
 CREATE INDEX waitlist_fifo ON waitlist_entries (room_type_id, created_at) WHERE status = 'WAITING';
 ALTER TABLE reservations ADD FOREIGN KEY (waitlist_entry_id) REFERENCES waitlist_entries(id);
 
@@ -302,7 +304,7 @@ CREATE TABLE notifications (
   payload           JSONB NOT NULL,                 -- N8: frozen at enqueue
   status            notification_status NOT NULL DEFAULT 'PENDING',
   attempts          INT NOT NULL DEFAULT 0,
-  next_attempt_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  next_attempt_at   TIMESTAMPTZ NOT NULL,           -- send_at when queued; pushed out by each claim
   external_id       TEXT,
   last_error        TEXT,
   created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -489,9 +491,10 @@ The job (§7) finds `PENDING` rows past `hold_expires_at + HOLD_GRACE` (`FOR UPD
 
 ### 6.6 Waitlist (F19, N6)
 
-- `POST /v1/waitlist` is accepted only when the stay is sold out. Otherwise it's 409 `AVAILABLE_BOOK_DIRECTLY`. It queues `waitlist_joined`.
+- `POST /v1/waitlist` is accepted only when the stay is sold out. Otherwise it's 409 `AVAILABLE_BOOK_DIRECTLY`. It queues `waitlist_joined`. Joining again for the same stay while an entry is live returns that entry (200).
 - `GET /v1/waitlist/{id}`. `DELETE /v1/waitlist/{id}` leaves the queue: WAITING → CANCELED. An OFFERED entry's hold is also canceled.
-- **Promotion** runs after a release (cancel, reject, expire, or an admin raising inventory), and in the job every minute as a safety net. It walks WAITING entries for that room type whose stays overlap the freed nights, oldest first. Each entry gets the hold flow (6.1) with `source='waitlist'`, key `waitlist:<entry id>`, and `HOLD_TTL = WAITLIST_OFFER_TTL` (30m). Its hold transaction also sets the entry OFFERED (N6). SOLD_OUT skips to the next entry: first-fit, so a 3-night request doesn't block a 1-night one behind it. It queues `waitlist_offer` with the pay link.
+- **An offer's hold moves its entry**, in the same transaction as the hold's own change (the entry row is last in the lock order, §5.3): PAID → FULFILLED, expired → EXPIRED, canceled or rejected → CANCELED.
+- **Promotion** runs after a release (cancel, reject, expire, or an admin raising inventory), and in the job every minute as a safety net. It walks WAITING entries for that room type whose stays overlap the freed nights, oldest first. Each entry gets the hold flow (6.1) with `source='waitlist'`, key `waitlist:<entry id>`, and `HOLD_TTL = WAITLIST_OFFER_TTL` (30m). Its hold transaction also sets the entry OFFERED (N6). SOLD_OUT skips to the next entry: first-fit, so a 3-night request doesn't block a 1-night one behind it. An entry whose check-in has passed becomes EXPIRED. The hold transaction queues `waitlist_offer` with the pay link, in place of `booking_held`. The promoter runs after the commit that freed the rooms, in the same request or job; its errors are logged, never returned to the guest who freed them.
 - The chain: the offered guest doesn't pay, the hold expires (6.5), the entry is EXPIRED, and the next guest gets the offer.
 
 ### 6.7 Admin changes that touch inventory
@@ -520,7 +523,8 @@ The jobs run inside the API process, each a `run.Every` loop owned by the server
 **Reminders (F20, N7, N8), `internal/reminders` + `internal/notify`.**
 
 - **Queueing.** A row is queued in the same transaction as the state change, with the payload frozen.
-- **Sending.** The job claims due rows, then re-checks the reservation. `checkin_reminder` and `hold_expiring` are SKIPPED unless the reservation is still in the expected state. It then calls `Notifier.Send` with idempotency key = the row's id.
+- **Links.** `pay_link` and `offer_link` are `PUBLIC_URL/v1/reservations/{id}`, where the guest pays.
+- **Sending.** The job claims due rows (claiming bumps `attempts` and pushes `next_attempt_at` out: 5s doubling, capped at 10m), then re-checks the reservation. `checkin_reminder` and `hold_expiring` are SKIPPED unless the reservation is still in the expected state. It then calls `Notifier.Send` with idempotency key = the row's id.
 - **Results.**
   - Success → SENT.
   - A retryable error → back off.
@@ -661,7 +665,8 @@ LOCK_TTL=5s  LOCK_WAIT=2s  OPTIMISTIC_MAX_RETRIES=5
 HOLD_TTL=10m  HOLD_GRACE=60s  WAITLIST_OFFER_TTL=30m
 INVENTORY_WINDOW_DAYS=730     ARCHIVE_AFTER=8760h
 NOTIFIER=log|http  NOTIFY_BASE_URL=  NOTIFY_API_KEY=
-CHECKIN_REMINDER_LEAD=24h  HOLD_REMINDER_LEAD=2m
+PUBLIC_URL=http://localhost:8081   # base of the pay and offer links in notifications
+CHECKIN_REMINDER_LEAD=24h  HOLD_REMINDER_LEAD=2m   # 0 = don't send that reminder
 CACHE_ENABLED=true  CACHE_TTL=24h  CDC_STREAM=hotel.public.room_inventory
 ```
 
@@ -765,8 +770,8 @@ Days 1–3 are built and pushed. Their code still has the removed features and t
 | 2 ✅ | Lock, hold with idempotency, reservation reads | Built (`a0600e9`) |
 | 3 ✅ | Invariant check, concurrency tests, racer | Built (`5859300`) |
 | 4 ✍ (`767befc`) | **Remove and rework:** delete the breaker, metrics, the strategy switch and naive path, the chaos pause and tx guard, nginx, the replicas and `X-Served-By`; simplify the lock (no Held/Extend). **Book model:** the statuses, overbooking, `hotel_id` on inventory, rates, rooms, CRUD for hotels, room types and rooms with soft delete, the inventory window job. Update the tests and the racer. | Every Day 1–3 test passes on the new model; availability shows per-date prices and overbooking capacity; `make demo` and `make demo-storm` pass |
-| 5 ✍ | `payment` (provider interface, fake provider, dev fake-checkout endpoint), the pay flow, REJECTED, expiry (N1), late payment refund (N4), cancel, refund policies, refund retry (N5), staff cancel | All the payment, cancel and refund flow tests in §12 pass |
-| **6** | `notify` (HTTP via `pkg/client`, Log, Recording), the notifications table and reminder job, `waitlist` (join, leave, promote, offer in the hold transaction) | The waitlist chain test passes; with `NOTIFIER=http`, the offer email arrives in notification-system-go's Mailpit |
+| 5 ✍ (`b10eab4`) | `payment` (provider interface, fake provider, dev fake-checkout endpoint), the pay flow, REJECTED, expiry (N1), late payment refund (N4), cancel, refund policies, refund retry (N5), staff cancel | All the payment, cancel and refund flow tests in §12 pass |
+| 6 ✍ | `notify` (HTTP via `pkg/client`, Log, Recording), the notifications table and reminder job, `waitlist` (join, leave, promote, offer in the hold transaction) | The waitlist chain test passes; with `NOTIFIER=http`, the offer email arrives in notification-system-go's Mailpit |
 | **7** | Redis inventory cache, Debezium Server in compose, the CDC consumer | A booking shows in cached availability within 2s; availability works with Redis down |
 | **8** | Sharding: router, ID scheme, `api shards init`, scatter-gather guest list, per-shard jobs, invariant check and Debezium; compose with 2 shard databases | The sharding test passes; `make demo-storm` against 2 shards passes |
 | **9** | Archive job, README with the architecture diagram, the blog post, a final stress-test run | Repo ready to make public; blog drafted |

@@ -76,6 +76,19 @@ func (r HoldRequest) Validate(today domain.Date) error {
 	return r.validateKey()
 }
 
+// CheckStayAndGuest normalizes r and checks its stay and guest as a hold
+// would, without the idempotency key: what joining the waitlist needs (§6.6).
+func (r HoldRequest) CheckStayAndGuest(today domain.Date) (HoldRequest, error) {
+	r = r.normalized()
+	if err := r.validateStay(today); err != nil {
+		return HoldRequest{}, err
+	}
+	if err := r.validateGuest(); err != nil {
+		return HoldRequest{}, err
+	}
+	return r, nil
+}
+
 func (r HoldRequest) validateStay(today domain.Date) error {
 	switch {
 	case r.RoomTypeID <= 0:

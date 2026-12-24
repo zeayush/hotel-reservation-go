@@ -291,17 +291,43 @@ func TestHold_FallsBackWhenLockUnavailable(t *testing.T) {
 	wantReserved(t, e, 1, 1, 1)
 }
 
-func TestHold_WaitlistHoldRefusedUntilMarkOffered(t *testing.T) {
+func TestHold_WaitlistOfferMarksTheEntryOffered(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, 1)
-	r := e.request("u_1", "")
-	r.Source = domain.SourceWaitlist
-	r.WaitlistEntryID = e.svc.ids.New()
-	r.IdempotencyKey = WaitlistKey(r.WaitlistEntryID)
-	if _, err := e.svc.Hold(t.Context(), r); err == nil {
-		t.Error("waitlist hold accepted before MarkOffered exists (N6)")
+	w := e.waitingEntry(t, "u_1")
+	res, err := e.svc.Hold(t.Context(), e.offerRequest(w))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := res.Reservation
+	if r.Source != domain.SourceWaitlist || r.WaitlistEntryID != w.ID {
+		t.Errorf("reservation = %+v", r)
+	}
+	got, err := e.pg.WaitlistEntry(t.Context(), w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != domain.WaitlistOffered || got.OfferedReservationID != r.ID {
+		t.Errorf("entry = %+v, want OFFERED with the hold", got)
+	}
+	// waitlist_offer in place of booking_held (§6.6); the 30m offer gets the
+	// payment reminder too.
+	wantKinds(t, e, r.ID, domain.KindWaitlistOffer, domain.KindHoldExpiring)
+}
+
+func TestHold_WaitlistEntryNotWaitingLeavesNoRow(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, 1)
+	w := e.waitingEntry(t, "u_1")
+	if _, ok, err := e.pg.LeaveWaiting(t.Context(), w.ID); err != nil || !ok {
+		t.Fatalf("leave: %v, %v", ok, err)
+	}
+	_, err := e.svc.Hold(t.Context(), e.offerRequest(w))
+	if !errors.Is(err, domain.ErrWaitlistEntryNotWaiting) {
+		t.Errorf("err = %v, want ErrWaitlistEntryNotWaiting (N6)", err)
 	}
 	if c := e.reservationCount(t); c != 0 {
 		t.Errorf("%d reservation rows, want 0", c)
 	}
+	wantReserved(t, e, 0, 0, 0)
 }

@@ -42,9 +42,6 @@ type Store interface {
 // reservation row → inventory rows → waitlist entry row (§5.3). Every state
 // change returns ok = false when the reservation was no longer in the expected
 // state.
-//
-// TODO(store/postgres/notifications.go, Day 6): QueueNotification (F20, N8).
-// TODO(store/postgres/waitlist.go, Day 6): MarkOffered (N6).
 type Tx interface {
 	// InsertReservation is the first write of a hold (N2). inserted is false
 	// when the guest already has a reservation with this key.
@@ -60,6 +57,16 @@ type Tx interface {
 	RecordLatePayment(ctx context.Context, id uuid.UUID, paymentID string) (domain.Reservation, bool, error)
 	MarkRefunded(ctx context.Context, id uuid.UUID, refundID string) (domain.Reservation, bool, error)
 	ClaimExpired(ctx context.Context, before time.Time) (domain.Reservation, bool, error)
+
+	// QueueNotification queues a message in this transaction (F20, N8); a
+	// duplicate of (reservation, entry, kind) is ignored.
+	QueueNotification(ctx context.Context, n domain.Notification) error
+	// MarkOffered is WAITING → OFFERED for an offer's hold (N6). ok is false
+	// if the entry is no longer WAITING.
+	MarkOffered(ctx context.Context, entryID, reservationID uuid.UUID) (bool, error)
+	// EndOffer moves an OFFERED entry on with its hold; any other entry is
+	// left alone.
+	EndOffer(ctx context.Context, entryID uuid.UUID, to domain.WaitlistStatus) error
 }
 
 // Policies turns a room type's stored refund policy into a refund.Policy.

@@ -9,6 +9,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/catalog"
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 	"github.com/zeayush/hotel-reservation-go/internal/inventory"
+	"github.com/zeayush/hotel-reservation-go/internal/waitlist"
 )
 
 // Catalog is the subset of *catalog.Service the handlers call.
@@ -54,6 +55,13 @@ type Booking interface {
 	Pay(ctx context.Context, guestID string, id uuid.UUID, paymentID string) (booking.PayResult, error)
 	Cancel(ctx context.Context, guestID string, id uuid.UUID) (booking.CancelResult, error)
 	StaffCancel(ctx context.Context, id uuid.UUID) (booking.CancelResult, error)
+}
+
+// Waitlist is the subset of *waitlist.Service the handlers call.
+type Waitlist interface {
+	Join(ctx context.Context, in waitlist.JoinRequest) (waitlist.JoinResult, error)
+	Get(ctx context.Context, guestID string, id uuid.UUID) (domain.WaitlistEntry, error)
+	Leave(ctx context.Context, guestID string, id uuid.UUID) (domain.WaitlistEntry, error)
 }
 
 // FakeCheckoutFunc pays a fake-provider order and returns the payment's ID

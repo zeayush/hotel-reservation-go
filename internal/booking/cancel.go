@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
+	"github.com/zeayush/hotel-reservation-go/internal/notify"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/logging"
 	"github.com/zeayush/hotel-reservation-go/internal/refund"
 )
@@ -104,8 +105,13 @@ func (s *Service) cancelTx(ctx context.Context, r domain.Reservation, reason str
 			return errNoChange
 		}
 		got = c
-		// TODO(notify, Day 6): queue booking_cancelled, with the refund.
-		return releaseTx(ctx, tx, c)
+		if err := releaseTx(ctx, tx, c); err != nil {
+			return err
+		}
+		if err := s.queue(ctx, tx, c, uuid.Nil, domain.KindBookingCancelled, s.clock.Now(), notify.BookingCancelled(c)); err != nil {
+			return err
+		}
+		return endOffer(ctx, tx, c, domain.WaitlistCanceled)
 	})
 	if err != nil && !errors.Is(err, errNoChange) {
 		return domain.Reservation{}, fmt.Errorf("cancel %s: %w", r.ID, err)
@@ -165,9 +171,12 @@ func (s *Service) settleRefund(ctx context.Context, r domain.Reservation) (Cance
 		if !ok {
 			return errNoChange // another attempt recorded the same refund
 		}
-		// TODO(notify, Day 6): queue refund_processed.
 		got = ref
-		return nil
+		kind, p := domain.KindRefundProcessed, notify.RefundProcessed(ref)
+		if ref.PaidAt.After(ref.CanceledAt) { // paid after it ended: a late payment (N4)
+			kind, p = domain.KindLatePaymentRefunded, notify.LatePaymentRefunded(ref)
+		}
+		return s.queue(ctx, tx, ref, uuid.Nil, kind, s.clock.Now(), p)
 	})
 	switch {
 	case errors.Is(err, errNoChange):

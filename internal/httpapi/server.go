@@ -40,6 +40,7 @@ type Deps struct {
 	Rates     Rates
 	Inventory Inventory
 	Booking   Booking
+	Waitlist  Waitlist
 
 	PingPostgres PingFunc
 	PingRedis    PingFunc // nil: Redis not configured, never "degraded"
@@ -64,17 +65,19 @@ type handlers struct {
 	rates        Rates
 	inv          Inventory
 	booking      Booking
+	waitlist     Waitlist
 	fakeCheckout FakeCheckoutFunc
 	health       *health
-	errs     *errorWriter
-	draining func() bool
+	errs         *errorWriter
+	draining     func() bool
 }
 
 // New builds the Server. It panics on a missing required dependency: that is
 // a wiring bug in main.
 func New(d Deps) *Server {
 	switch {
-	case d.Log == nil, d.Catalog == nil, d.Rates == nil, d.Inventory == nil, d.Booking == nil, d.PingPostgres == nil:
+	case d.Log == nil, d.Catalog == nil, d.Rates == nil, d.Inventory == nil, d.Booking == nil, d.Waitlist == nil,
+		d.PingPostgres == nil:
 		panic("httpapi.New: missing dependency")
 	case d.AdminKey == "":
 		panic("httpapi.New: empty admin key")
@@ -96,6 +99,7 @@ func New(d Deps) *Server {
 		rates:        d.Rates,
 		inv:          d.Inventory,
 		booking:      d.Booking,
+		waitlist:     d.Waitlist,
 		fakeCheckout: d.FakeCheckout,
 		health:       newHealth(d.PingPostgres, d.PingRedis, d.Clock),
 		errs:         ew,
@@ -146,6 +150,9 @@ func New(d Deps) *Server {
 	handle("DELETE /v1/reservations/{id}", h.cancelReservation, user)
 	handle("POST /v1/reservations/{id}/payment-order", h.createPaymentOrder, user)
 	handle("POST /v1/reservations/{id}/payment", h.pay, user)
+	handle("POST /v1/waitlist", h.joinWaitlist, user)
+	handle("GET /v1/waitlist/{id}", h.getWaitlistEntry, user)
+	handle("DELETE /v1/waitlist/{id}", h.leaveWaitlist, user)
 
 	// Development only: the fake provider's checkout page (§6.2).
 	if d.FakeCheckout != nil {

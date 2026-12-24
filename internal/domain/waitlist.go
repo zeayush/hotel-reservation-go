@@ -32,6 +32,13 @@ func (s WaitlistStatus) Active() bool {
 	return false
 }
 
+// WaitlistDemand is the span of the WAITING entries of one room type: what
+// the promoter's safety-net pass walks.
+type WaitlistDemand struct {
+	RoomTypeID int64
+	From, To   Date
+}
+
 // WaitlistEntry is a guest waiting for a sold-out stay.
 type WaitlistEntry struct {
 	ID                   uuid.UUID

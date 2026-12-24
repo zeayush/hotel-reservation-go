@@ -7,7 +7,10 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
+	"github.com/zeayush/hotel-reservation-go/internal/notify"
 	"github.com/zeayush/hotel-reservation-go/internal/platform/logging"
 )
 
@@ -62,9 +65,13 @@ func (s *Service) expireOne(ctx context.Context, before time.Time) (domain.Reser
 			return fmt.Errorf("expire %s: claimed but not cancelled", r.ID)
 		}
 		got = c
-		// TODO(waitlist, Day 6): an OFFERED entry becomes EXPIRED.
-		// TODO(notify, Day 6): queue hold_expired.
-		return releaseTx(ctx, tx, c)
+		if err := releaseTx(ctx, tx, c); err != nil {
+			return err
+		}
+		if err := s.queue(ctx, tx, c, uuid.Nil, domain.KindHoldExpired, s.clock.Now(), notify.HoldExpired(c)); err != nil {
+			return err
+		}
+		return endOffer(ctx, tx, c, domain.WaitlistExpired) // the chain moves on (§6.6)
 	})
 	if err != nil && !errors.Is(err, errNoChange) {
 		return domain.Reservation{}, fmt.Errorf("expire holds: %w", err)

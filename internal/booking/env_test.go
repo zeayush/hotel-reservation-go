@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -121,6 +123,9 @@ type env struct {
 	rt       domain.RoomType
 	checkIn  domain.Date
 	checkOut domain.Date
+
+	mu       sync.Mutex
+	released []uuid.UUID // OnRelease calls, in order
 }
 
 // newEnv creates a hotel in Kolkata (check-in 14:00) with no overbooking
@@ -183,7 +188,14 @@ func newEnv(t *testing.T, inventory int, opts ...envOption) *env {
 	if c.afterRead != nil {
 		store = &hookStore{pgStore: pgStore{pg}, afterRead: func() { c.afterRead(e) }}
 	}
-	deps := Deps{Store: store, Locker: locker, Payments: e.pay, Policies: refund.DefaultRegistry(), Config: cfg}
+	deps := Deps{
+		Store: store, Locker: locker, Payments: e.pay, Policies: refund.DefaultRegistry(), Config: cfg,
+		OnRelease: func(_ context.Context, r domain.Reservation) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			e.released = append(e.released, r.ID)
+		},
+	}
 	if c.clock != nil {
 		deps.Clock = c.clock
 	}
@@ -309,4 +321,82 @@ func wantReserved(t *testing.T, e *env, want ...int) {
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("reserved per night = %v, want %v", got, want)
 	}
+}
+
+// releasedIDs is the reservations OnRelease was called for, in order.
+func (e *env) releasedIDs() []uuid.UUID {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.released)
+}
+
+// kinds is the kinds of the notifications queued for reservation id, sorted.
+func (e *env) kinds(t *testing.T, id uuid.UUID) []string {
+	t.Helper()
+	rows, err := e.pool.Query(context.Background(),
+		`SELECT kind FROM notifications WHERE reservation_id = $1 ORDER BY kind`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, k)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func wantKinds(t *testing.T, e *env, id uuid.UUID, want ...string) {
+	t.Helper()
+	slices.Sort(want)
+	if got := e.kinds(t, id); !slices.Equal(got, want) {
+		t.Errorf("notifications for %s = %v, want %v", id, got, want)
+	}
+}
+
+// waitingEntry puts guest on the waitlist for the env's stay.
+func (e *env) waitingEntry(t *testing.T, guest string) domain.WaitlistEntry {
+	t.Helper()
+	in := domain.WaitlistEntry{
+		ID: uuid.Must(uuid.NewV7()), HotelID: e.rt.HotelID, RoomTypeID: e.rt.ID, CheckIn: e.checkIn, CheckOut: e.checkOut,
+		Rooms: 1, GuestID: guest, Guest: domain.Guest{Name: "Guest " + guest}, Status: domain.WaitlistWaiting,
+	}
+	var got domain.WaitlistEntry
+	err := e.pg.WithTx(t.Context(), func(tx *postgres.Tx) error {
+		stored, ok, err := tx.InsertWaitlistEntry(t.Context(), in)
+		if err == nil && !ok {
+			err = fmt.Errorf("entry for %s not inserted", guest)
+		}
+		got = stored
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// offerRequest is the promoter's hold for entry w.
+func (e *env) offerRequest(w domain.WaitlistEntry) HoldRequest {
+	r := e.request(w.GuestID, WaitlistKey(w.ID))
+	r.Source = domain.SourceWaitlist
+	r.WaitlistEntryID = w.ID
+	r.HoldTTL = 30 * time.Minute
+	return r
+}
+
+func (e *env) entryStatus(t *testing.T, id uuid.UUID) domain.WaitlistStatus {
+	t.Helper()
+	w, err := e.pg.WaitlistEntry(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w.Status
 }
