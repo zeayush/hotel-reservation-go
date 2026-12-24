@@ -1,0 +1,38 @@
+# Day 1: Postgres and Redis only; the API runs on the host (make run-api).
+# Day 3 adds three API replicas behind nginx; Day 4 the worker.
+#
+# Host ports avoid notification-system-go's (5432, 6379, 8080, ...), so both
+# stacks run side by side (IMPLEMENTATION_PLAN.md A12). Every port is published
+# on 127.0.0.1 only.
+name: hotel
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: hotel
+      POSTGRES_USER: hotel
+      POSTGRES_PASSWORD: hotel
+    command: ["postgres", "-c", "max_connections=200"]
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hotel -d hotel"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7.4
+    ports:
+      - "127.0.0.1:6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:

@@ -1,0 +1,9 @@
+.git
+.github
+docs
+**/*_test.go
+**/testdata
+.env
+go.work
+go.work.sum
+*.md

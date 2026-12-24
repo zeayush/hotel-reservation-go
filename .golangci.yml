@@ -1,0 +1,94 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - contextcheck
+    - depguard
+    - errorlint
+    - exhaustive
+    - forbidigo
+    - gocritic
+    - gosec
+    - misspell
+    - nilerr
+    - noctx
+    - revive
+    - rowserrcheck
+    - sqlclosecheck
+    - unparam
+    - usestdlibvars
+
+  settings:
+    exhaustive:
+      # A switch over a status must list every value, even with a default:
+      # adding a status must break the build where it isn't handled.
+      default-signifies-exhaustive: false
+
+    forbidigo:
+      forbid:
+        - pattern: ^os\.Getenv$
+          msg: read configuration through internal/config (Conventions §9)
+        - pattern: ^http\.TimeoutHandler$
+          msg: use a context deadline instead (A15)
+
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+        - name: var-naming
+        - name: error-strings
+        - name: error-naming
+        - name: receiver-naming
+        - name: context-as-argument
+        - name: unexported-return
+
+    depguard:
+      rules:
+        domain:
+          list-mode: strict
+          files:
+            - "**/internal/domain/**"
+          allow:
+            - $gostd
+            - github.com/google/uuid
+        pgconn:
+          files:
+            - "!**/internal/store/postgres/**"
+          deny:
+            - pkg: github.com/jackc/pgx/v5/pgconn
+              desc: driver errors are translated in store/postgres/errors.go
+        httpapi-no-store:
+          files:
+            - "**/internal/httpapi/**"
+          deny:
+            - pkg: github.com/zeayush/hotel-reservation-go/internal/store
+              desc: httpapi declares its ports; cmd/* passes the store in
+        notify-client:
+          files:
+            - "!**/internal/notify/**"
+            - "!**/cmd/worker/**"
+          deny:
+            - pkg: github.com/zeayush/notification-system-go/pkg/client
+              desc: only notify/http.go and cmd/worker use the SDK (A12)
+
+  exclusions:
+    rules:
+      # cmd/* is the one place allowed to read the process environment.
+      - path: ^cmd/
+        linters: [forbidigo]
+      - path: _test\.go
+        linters: [gosec, unparam]
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/zeayush/hotel-reservation-go

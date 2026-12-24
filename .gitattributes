@@ -1,0 +1,3 @@
+# LF everywhere, whatever the OS: shell scripts break on CRLF, and gofumpt
+# and the Lua scripts don't care to see it.
+* text=auto eol=lf
