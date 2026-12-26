@@ -251,7 +251,7 @@ func TestConcurrency_BookCancelExpireMix(t *testing.T) {
 		if _, err := e.svc.ExpireHolds(ctx); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("ops: %v", ops)
+		t.Logf("ops: %v; ended: %v", ops, e.endings(t))
 		if ops["held"] == 0 {
 			t.Fatal("nothing was held")
 		}
@@ -310,6 +310,33 @@ func (e *env) mixStep(ctx context.Context, op int, keep bool, guest string, r do
 		return ignore(err)
 	}
 	return nil
+}
+
+// endings counts the reservations by status and cancel reason, so the log
+// shows which of the mix's paths a run took.
+func (e *env) endings(t *testing.T) map[string]int {
+	t.Helper()
+	rows, err := e.pool.Query(t.Context(),
+		`SELECT concat_ws('/', status::text, cancel_reason), count(*) FROM reservations GROUP BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var (
+			ending string
+			n      int
+		)
+		if err := rows.Scan(&ending, &n); err != nil {
+			t.Fatal(err)
+		}
+		out[ending] = n
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // paidRooms is what each night should hold once every hold has expired: the

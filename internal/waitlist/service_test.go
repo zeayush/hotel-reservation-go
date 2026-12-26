@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zeayush/hotel-reservation-go/internal/booking"
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
@@ -43,6 +44,7 @@ const offerTTL = 30 * time.Minute
 // env is the whole Day 6 loop on one database: booking releases rooms, the
 // waitlist offers them, the reminders job sends what both queued.
 type env struct {
+	pool     *pgxpool.Pool
 	pg       *postgres.Store
 	clock    *clock.Manual
 	pay      *payment.Fake
@@ -60,7 +62,8 @@ type env struct {
 func newEnv(t *testing.T, inventory int) *env {
 	t.Helper()
 	ctx := t.Context()
-	pg := postgres.New(pgtest.New(t))
+	pool := pgtest.New(t)
+	pg := postgres.New(pool)
 	h, err := pg.CreateHotel(ctx, domain.Hotel{Name: "Demo Inn", Timezone: "Asia/Kolkata", CheckinTime: domain.TimeOfDay{Hour: 14}})
 	if err != nil {
 		t.Fatal(err)
@@ -80,10 +83,11 @@ func newEnv(t *testing.T, inventory int) *env {
 		t.Fatal(err)
 	}
 
-	// The database's now() sets hold_expires_at; the manual clock starts
-	// there and the test moves it past holds.
+	// The database's now() sets hold_expires_at. The manual clock starts there;
+	// a test that ends one hold backdates it (lapse) instead of moving the
+	// clock, which would end the holds made after it too.
 	e := &env{
-		pg: pg, clock: clock.NewManual(time.Now()), pay: payment.NewFake(), notifier: notify.NewRecording(),
+		pool: pool, pg: pg, clock: clock.NewManual(time.Now()), pay: payment.NewFake(), notifier: notify.NewRecording(),
 		rt: rt, checkIn: checkIn, checkOut: checkIn.AddDays(2),
 	}
 	log := slog.New(slog.DiscardHandler)
@@ -152,6 +156,15 @@ func (e *env) send(t *testing.T) reminders.Result {
 	return res
 }
 
+// lapse moves a hold's end past the grace, so the next expiry run collects it.
+func (e *env) lapse(t *testing.T, id uuid.UUID) {
+	t.Helper()
+	past := e.clock.Now().Add(-booking.DefaultConfig().HoldGrace - time.Second)
+	if _, err := e.pool.Exec(t.Context(), `UPDATE reservations SET hold_expires_at = $2 WHERE id = $1`, id, past); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // offersTo returns the waitlist_offer messages sent to guest.
 func (e *env) offersTo(guest string) []notify.Message {
 	var out []notify.Message
@@ -199,7 +212,7 @@ func TestWaitlist_Chain(t *testing.T) {
 	}
 
 	// B never pays: past the offer and the grace, the expiry job ends it.
-	e.clock.Advance(offerTTL + booking.DefaultConfig().HoldGrace + time.Second)
+	e.lapse(t, bHold.ID)
 	if n, err := e.booking.ExpireHolds(ctx); err != nil || n != 1 {
 		t.Fatalf("expire = %d, %v; want B's hold", n, err)
 	}
