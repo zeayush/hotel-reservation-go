@@ -124,6 +124,8 @@ Both exit 0 only if exactly the right number of guests got a room. To see the fa
 
 To run without Debezium, use `make run-api CACHE_ENABLED=false`. Otherwise cached counts go stale.
 
+On Colima, clone somewhere under your home folder: by default Docker can't see files elsewhere, and Debezium won't find its config.
+
 ### Try the API
 
 ```bash
@@ -232,7 +234,7 @@ Measured on an Apple M1 laptop that also ran Postgres, Redis and the client. Eac
 
 **The lock is slower here.** Every guest has to queue for it, even the 490 who will only learn that the room is gone. Without it, those 490 find out from a single read. This is the worst case, with everyone after the same night. [The blog post](docs/blog/distributed-locks-in-practice.md) goes into why.
 
-With Debezium running, a changed room count reached the cache in 0.4–0.7 s.
+With Debezium running, a changed room count reached the cache in 0.4–0.9 s.
 
 ---
 

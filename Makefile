@@ -18,9 +18,15 @@ help: ## List targets
 up-deps: ## Start Postgres and Redis (the API runs on the host: make run-api)
 	$(COMPOSE) up -d --wait
 
+# Waits until every Debezium streams: a change made before its replication slot
+# exists is never captured, and the cache would keep the old count.
 .PHONY: up-cdc
 up-cdc: ## Start Debezium for the inventory cache (after make migrate)
 	$(COMPOSE) --profile cdc up -d debezium $(if $(findstring hotel_shard1,$(SHARD_URLS)),debezium-shard1)
+	@for _ in $$(seq 60); do \
+	  n=$$($(COMPOSE) exec -T postgres psql -U hotel -d hotel -tAc "SELECT count(*) FROM pg_replication_slots WHERE active"); \
+	  [ "$$n" -ge $(if $(findstring hotel_shard1,$(SHARD_URLS)),2,1) ] && { echo "Debezium is streaming"; exit 0; }; sleep 1; done; \
+	  echo "Debezium isn't streaming after 60s: $(COMPOSE) logs debezium"; exit 1
 
 .PHONY: up
 up: up-deps ## Alias of up-deps

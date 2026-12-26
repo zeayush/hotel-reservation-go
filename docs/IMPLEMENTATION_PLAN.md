@@ -556,7 +556,7 @@ The jobs run inside the API process, each a `run.Every` loop owned by the server
 
 There's no template for REJECTED yet ([Later](#19-later)).
 
-**Before Day 6:** tag the SDK in notification-system-go (`git tag pkg/client/v0.1.0`). If the repo is private, set `GOPRIVATE=github.com/zeayush/*`. Use an uncommitted `go.work` to change both modules together, and never commit a `replace` that points outside the repo.
+**Before Day 6:** tag the SDK in notification-system-go (`git tag pkg/client/v0.1.0`; done). If the repo is private, set `GOPRIVATE=github.com/zeayush/*`. Use an uncommitted `go.work` to change both modules together, and never commit a `replace` that points outside the repo.
 
 ---
 
@@ -740,7 +740,7 @@ Postgres 17 and Redis 7.4 run in testcontainers: one container per package, and 
 
 ## 13. Demo
 
-`make up-deps` starts Postgres (with `wal_level=logical`) and Redis. `make up-cdc` starts Debezium once the schema exists (`make migrate`, which also runs `api shards init`); it is a separate compose profile because Debezium fails on a missing `room_inventory`. `make run-api` runs the API on `:8081`.
+`make up-deps` starts Postgres (with `wal_level=logical`) and Redis. `make up-cdc` starts Debezium, and waits until it streams, once the schema exists (`make migrate`, which also runs `api shards init`); it is a separate compose profile because Debezium fails on a missing `room_inventory`. `make run-api` runs the API on `:8081`.
 
 `cmd/racer` (F25):
 1. Seeds hotel "Demo Inn" through the admin API. Overbooking defaults to 0, so the room count is the answer.
@@ -774,19 +774,19 @@ $ make demo
 
 ## 14. Build order
 
-Days 1–3 are built and pushed. Their code still has the removed features and the old model, so Day 4 starts by bringing it in line with this plan. ✍ marks a day whose code is written and committed but not yet compiled or tested (it was written on a machine without Go); it becomes ✅ once its "done when" passes.
+Every day is built, and its "done when" passes. Days 4–8 were written on a machine without Go and first compiled and tested on Dec 26.
 
 | Day | Build | Done when |
 |---|---|---|
 | 1 ✅ | Scaffold, config, logging, compose (Postgres, Redis), migrations, create hotel / room type / slots, availability | Built (`a0600e9`) |
 | 2 ✅ | Lock, hold with idempotency, reservation reads | Built (`a0600e9`) |
 | 3 ✅ | Invariant check, concurrency tests, racer | Built (`5859300`) |
-| 4 ✍ (`767befc`) | **Remove and rework:** delete the breaker, metrics, the strategy switch and naive path, the chaos pause and tx guard, nginx, the replicas and `X-Served-By`; simplify the lock (no Held/Extend). **Book model:** the statuses, overbooking, `hotel_id` on inventory, rates, rooms, CRUD for hotels, room types and rooms with soft delete, the inventory window job. Update the tests and the racer. | Every Day 1–3 test passes on the new model; availability shows per-date prices and overbooking capacity; `make demo` and `make demo-storm` pass |
-| 5 ✍ (`b10eab4`) | `payment` (provider interface, fake provider, dev fake-checkout endpoint), the pay flow, REJECTED, expiry (N1), late payment refund (N4), cancel, refund policies, refund retry (N5), staff cancel | All the payment, cancel and refund flow tests in §12 pass |
-| 6 ✍ (`e24ca86`) | `notify` (HTTP via `pkg/client`, Log, Recording), the notifications table and reminder job, `waitlist` (join, leave, promote, offer in the hold transaction) | The waitlist chain test passes; with `NOTIFIER=http`, the offer email arrives in notification-system-go's Mailpit |
-| 7 ✍ (`17d4bd3`) | Redis inventory cache, Debezium Server in compose, the CDC consumer | A booking shows in cached availability within 2s; availability works with Redis down |
-| 8 ✍ | Sharding: router, ID scheme, `api shards init`, scatter-gather guest list, per-shard jobs, invariant check and Debezium; compose with 2 shard databases | The sharding test passes; `make demo-storm` against 2 shards passes |
-| **9** | Archive job, README with the architecture diagram, the blog post, a final stress-test run | Repo ready to make public; blog drafted |
+| 4 ✅ (`767befc`) | **Remove and rework:** delete the breaker, metrics, the strategy switch and naive path, the chaos pause and tx guard, nginx, the replicas and `X-Served-By`; simplify the lock (no Held/Extend). **Book model:** the statuses, overbooking, `hotel_id` on inventory, rates, rooms, CRUD for hotels, room types and rooms with soft delete, the inventory window job. Update the tests and the racer. | Every Day 1–3 test passes on the new model; availability shows per-date prices and overbooking capacity; `make demo` and `make demo-storm` pass |
+| 5 ✅ (`b10eab4`) | `payment` (provider interface, fake provider, dev fake-checkout endpoint), the pay flow, REJECTED, expiry (N1), late payment refund (N4), cancel, refund policies, refund retry (N5), staff cancel | All the payment, cancel and refund flow tests in §12 pass |
+| 6 ✅ (`e24ca86`) | `notify` (HTTP via `pkg/client`, Log, Recording), the notifications table and reminder job, `waitlist` (join, leave, promote, offer in the hold transaction) | The waitlist chain test passes; with `NOTIFIER=http`, the offer email arrives in notification-system-go's Mailpit |
+| 7 ✅ (`17d4bd3`) | Redis inventory cache, Debezium Server in compose, the CDC consumer | A booking shows in cached availability within 2s; availability works with Redis down |
+| 8 ✅ (`f3c8a68`) | Sharding: router, ID scheme, `api shards init`, scatter-gather guest list, per-shard jobs, invariant check and Debezium; compose with 2 shard databases | The sharding test passes; `make demo-storm` against 2 shards passes |
+| 9 ✅ | Archive job, README with the architecture diagram, the blog post, a final stress-test run | Repo ready to make public; blog drafted |
 
 The curriculum gives this chapter one week. The book's additions (rates, rooms, CRUD, the cache, sharding) make it nine days. **If time runs short, cut from the bottom:** archive, then sharding, then the cache. Never cut the concurrency tests, the invariant check or `make demo`.
 
