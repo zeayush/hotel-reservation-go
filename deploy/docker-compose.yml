@@ -50,7 +50,7 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - ./debezium/shard0:/debezium/conf:ro
+      - ./debezium/shard0/application.properties:/debezium/config/application.properties:ro
     # No published port: 8080 is notification-system-go's, and nothing on the
     # host calls Debezium.
     restart: unless-stopped
@@ -64,7 +64,7 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - ./debezium/shard1:/debezium/conf:ro
+      - ./debezium/shard1/application.properties:/debezium/config/application.properties:ro
     restart: unless-stopped
 
 volumes:
