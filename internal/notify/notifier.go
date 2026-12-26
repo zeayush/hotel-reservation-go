@@ -1,7 +1,7 @@
-// Package notify sends guests their booking messages (F20, IMPLEMENTATION_PLAN.md
-// §7) through notification-system-go. Messages are never sent from a request:
+// Package notify sends guests their booking messages
+// through notification-system-go. Messages are never sent from a request:
 // booking queues a row in the notifications table, in the transaction that
-// made the change, with the payload frozen (N8); the reminders job sends it
+// made the change, with the payload frozen; the reminders job sends it
 // with a Notifier.
 //
 // Notifiers: HTTP (notification-system-go's SDK, the only importer of it),
@@ -29,7 +29,7 @@ type Message struct {
 }
 
 // Notifier delivers a message and returns the provider's ID for it. It is one
-// of the interfaces declared by its implementations (§16.3): the notifier is
+// of the interfaces declared by its implementations: the notifier is
 // chosen at run time (NOTIFIER).
 type Notifier interface {
 	Send(ctx context.Context, m Message) (externalID string, err error)

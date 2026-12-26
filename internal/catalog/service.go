@@ -1,5 +1,5 @@
 // Package catalog manages hotels, room types and rooms: the book's Hotel
-// service and Hotel management (F5, F8). Deletes are soft: a deleted hotel,
+// service and Hotel management. Deletes are soft: a deleted hotel,
 // room type or room disappears from every read and can't be booked, and the
 // reservations made against it are unchanged.
 package catalog
@@ -113,7 +113,7 @@ func (s *Service) Hotels(ctx context.Context) ([]domain.Hotel, error) {
 
 // UpdateHotel replaces the hotel's fields. A new overbooking applies to its
 // slots from today (in the hotel's timezone) on, and fails with
-// domain.ErrBelowReserved if a night already holds more than it allows (F6).
+// domain.ErrBelowReserved if a night already holds more than it allows.
 func (s *Service) UpdateHotel(ctx context.Context, id int64, in HotelInput) (domain.Hotel, error) {
 	h, err := in.hotel()
 	if err != nil {
@@ -165,7 +165,7 @@ func (s *Service) roomType(in RoomTypeInput) (domain.RoomType, error) {
 		rt.RefundPolicy = json.RawMessage(DefaultRefundPolicy)
 	}
 	// Built through the registry now, so an unknown name or bad params is a
-	// 400 here, not a 500 at cancel time (§6.3).
+	// 400 here, not a 500 at cancel time.
 	if err := s.policies.Validate(rt.RefundPolicy); err != nil {
 		return domain.RoomType{}, err
 	}
@@ -265,7 +265,7 @@ func (in RoomInput) room() (domain.Room, error) {
 // CreateRoom adds a room to hotel hotelID. The room type must belong to the
 // hotel (domain.ErrNotFound otherwise); a number already used in the hotel is
 // domain.ErrConflict. Existing slots don't change: the window job counts rooms
-// for the nights it creates (§6.7).
+// for the nights it creates.
 func (s *Service) CreateRoom(ctx context.Context, hotelID int64, in RoomInput) (domain.Room, error) {
 	r, err := in.room()
 	if err != nil {

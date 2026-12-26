@@ -29,7 +29,7 @@ import (
 func TestMain(m *testing.M) { testutil.Main(m, pgtest.Start, redistest.Start) }
 
 // invariantPath is read from disk, so the tests and the demo judge with one
-// query (§4, F26).
+// query.
 const invariantPath = "../../scripts/invariant_check.sql"
 
 // pgStore adapts *postgres.Store to Store, as cmd/api does.
@@ -41,7 +41,7 @@ func (s pgStore) WithTx(ctx context.Context, fn func(Tx) error) error {
 
 // hookStore runs afterRead once, after the first ReadSlots: the gap between
 // the inventory read and the conditional update, where another writer or an
-// expired lock gets in. It is the test hook §12 names; production has none.
+// expired lock gets in. It is for tests only; production has none.
 // A flag, not a sync.Once: the hook may itself place a hold, whose own
 // ReadSlots must not wait for the hook to finish.
 type hookStore struct {

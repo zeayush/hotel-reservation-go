@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Shard setup (IMPLEMENTATION_PLAN.md §9): on shard k of n, the hotels,
+// Shard setup: on shard k of n, the hotels,
 // room_types and rooms sequences yield only ids with id % n = k, so an id
 // names its shard.
 
@@ -120,7 +120,7 @@ func (s *Store) CheckShard(ctx context.Context, k, n int) error {
 }
 
 // HotelCount is how many hotels the shard holds, deleted ones included: a
-// new hotel goes to the shard with the fewest (§9).
+// new hotel goes to the shard with the fewest.
 func (s *Store) HotelCount(ctx context.Context) (int64, error) {
 	var n int64
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM hotels`).Scan(&n); err != nil {

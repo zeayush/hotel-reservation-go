@@ -1,8 +1,6 @@
 // Package config reads the process environment once, at start-up, into typed and
 // validated structs. No other package reads environment variables.
-//
-// The variables are IMPLEMENTATION_PLAN.md §11's. Each is added on the day
-// the code that reads it is built.
+// .env.example documents every variable.
 package config
 
 import (
@@ -41,10 +39,10 @@ type Config struct {
 	LogFormat string
 	LogLevel  slog.Level
 
-	// RequestTimeout is the per-request context deadline (§10, N10).
+	// RequestTimeout is the per-request context deadline.
 	RequestTimeout time.Duration
 	// ShutdownDrain is how long /readyz reports 503 before the listener closes,
-	// so a load balancer stops routing here first (N10).
+	// so a load balancer stops routing here first.
 	ShutdownDrain time.Duration
 
 	// AdminAPIKey guards the admin routes (X-Admin-Key).
@@ -54,10 +52,10 @@ type Config struct {
 	DevEndpoints bool
 
 	// InventoryWindowDays is how many nights ahead the window job keeps slots
-	// for (F3; the book's two years).
+	// for (the book's two years).
 	InventoryWindowDays int
 	// ArchiveAfter is how long after its stay a finished reservation moves to
-	// the archive table (F23).
+	// the archive table.
 	ArchiveAfter time.Duration
 
 	PG       PGConfig
@@ -68,7 +66,7 @@ type Config struct {
 	Cache    CacheConfig
 }
 
-// CacheConfig configures the inventory cache and its CDC consumer (§8).
+// CacheConfig configures the inventory cache and its CDC consumer.
 type CacheConfig struct {
 	Enabled bool
 	TTL     time.Duration
@@ -78,7 +76,7 @@ type CacheConfig struct {
 	Group  string
 }
 
-// WaitlistConfig tunes the waitlist (§6.6).
+// WaitlistConfig tunes the waitlist.
 type WaitlistConfig struct {
 	// OfferTTL is how long an offered guest has to pay.
 	OfferTTL time.Duration
@@ -90,7 +88,7 @@ const (
 	NotifierHTTP = "http"
 )
 
-// NotifyConfig configures the notifications (§7).
+// NotifyConfig configures the notifications.
 type NotifyConfig struct {
 	// Notifier is "log" (write them to the log) or "http"
 	// (notification-system-go).
@@ -103,7 +101,7 @@ type NotifyConfig struct {
 	HoldReminderLead    time.Duration
 }
 
-// BookingConfig tunes the hold path (§5).
+// BookingConfig tunes the hold path.
 type BookingConfig struct {
 	LockTTL              time.Duration
 	LockWait             time.Duration
@@ -115,7 +113,7 @@ type BookingConfig struct {
 // MaxShards bounds SHARD_URLS.
 const MaxShards = 64
 
-// PGConfig configures the Postgres pools, one per shard (§9).
+// PGConfig configures the Postgres pools, one per shard.
 type PGConfig struct {
 	URL Secret // DATABASE_URL: shard 0; contains the password
 	// Shards is SHARD_URLS in shard order, or just URL. Shards[0] = URL.

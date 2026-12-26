@@ -1,5 +1,5 @@
-// Package refund decides how much of a payment a cancellation returns (F17,
-// IMPLEMENTATION_PLAN.md §6.3). A room type stores its policy as JSONB,
+// Package refund decides how much of a payment a cancellation returns.
+// A room type stores its policy as JSONB,
 // {"name": …, "params": …}; the Registry turns that into a Policy.
 //
 // Money is integer paise, and percentages round down (domain.Percent).
@@ -29,7 +29,7 @@ type Decision struct {
 
 // Policy decides a refund. A policy that forbids the cancellation returns
 // domain.ErrCancellationNotAllowed. It is one of the interfaces declared by
-// its implementations (§16.3): the policy is chosen per room type at run time.
+// its implementations: the policy is chosen per room type at run time.
 type Policy interface {
 	Name() string
 	Evaluate(in Input) (Decision, error)
@@ -56,7 +56,7 @@ func (r *Registry) Register(name string, f Factory) {
 	r.factories[name] = f
 }
 
-// DefaultRegistry has the four policies of §6.3: full, none, tiered and
+// DefaultRegistry has the four policies: full, none, tiered and
 // no_after_checkin.
 func DefaultRegistry() *Registry {
 	r := NewRegistry()

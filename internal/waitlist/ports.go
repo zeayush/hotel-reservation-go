@@ -31,7 +31,7 @@ type Tx interface {
 }
 
 // Booking is the subset of *booking.Service the waitlist uses: an offer is a
-// hold (§6.6), and leaving with an offer cancels it.
+// hold, and leaving with an offer cancels it.
 type Booking interface {
 	Hold(ctx context.Context, req booking.HoldRequest) (booking.HoldResult, error)
 	Cancel(ctx context.Context, guestID string, id uuid.UUID) (booking.CancelResult, error)

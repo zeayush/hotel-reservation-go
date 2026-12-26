@@ -24,7 +24,7 @@ const (
 // repeats it until none are left.
 const archiveBatch = 500
 
-// ExpireHolds is the expiry job (§6.5, N1): every PENDING reservation unpaid
+// ExpireHolds is the expiry job: every PENDING reservation unpaid
 // past hold_expires_at + HOLD_GRACE becomes CANCELED (payment_timeout) and its
 // rooms are released. One reservation per transaction, claimed with SKIP
 // LOCKED, so a payment in progress or a second API process is never waited
@@ -75,7 +75,7 @@ func (s *Service) expireOne(ctx context.Context, before time.Time) (domain.Reser
 		if err := s.queue(ctx, tx, c, uuid.Nil, domain.KindHoldExpired, s.clock.Now(), notify.HoldExpired(c)); err != nil {
 			return err
 		}
-		return endOffer(ctx, tx, c, domain.WaitlistExpired) // the chain moves on (§6.6)
+		return endOffer(ctx, tx, c, domain.WaitlistExpired) // the chain moves on
 	})
 	if err != nil && !errors.Is(err, errNoChange) {
 		return domain.Reservation{}, fmt.Errorf("expire holds: %w", err)
@@ -83,7 +83,7 @@ func (s *Service) expireOne(ctx context.Context, before time.Time) (domain.Reser
 	return got, err
 }
 
-// RetryRefunds is the refunds job (N5): it claims the owed refunds that are
+// RetryRefunds is the refunds job: it claims the owed refunds that are
 // due, each with its next try already scheduled, and asks the provider again
 // with the same idempotency key. It returns how many landed.
 func (s *Service) RetryRefunds(ctx context.Context) (int, error) {

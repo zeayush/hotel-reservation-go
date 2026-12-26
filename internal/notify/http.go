@@ -13,7 +13,7 @@ import (
 const httpTimeout = 5 * time.Second
 
 // HTTP sends through notification-system-go (NOTIFIER=http). This is the only
-// file that imports its SDK (F20; depguard enforces it).
+// file that imports its SDK (depguard enforces it).
 type HTTP struct {
 	c *client.Client
 }

@@ -1,6 +1,6 @@
-// Package reminders is the job that sends queued notifications (F20, N7,
-// IMPLEMENTATION_PLAN.md §7). Messages are queued by the transaction that
-// made the change, payload frozen (N8); this job sends the due ones with a
+// Package reminders is the job that sends queued notifications.
+// Messages are queued by the transaction that
+// made the change, payload frozen; this job sends the due ones with a
 // notify.Notifier, after checking that a reminder still makes sense.
 package reminders
 
@@ -110,7 +110,7 @@ func (j *Job) one(ctx context.Context, n domain.Notification, res *Result) error
 	}
 }
 
-// stale returns why a reminder no longer applies (N7): a check-in reminder
+// stale returns why a reminder no longer applies: a check-in reminder
 // for a reservation that isn't PAID any more, a payment reminder for one that
 // isn't PENDING. Other messages report something that happened, and always go.
 func (j *Job) stale(ctx context.Context, n domain.Notification) (string, error) {

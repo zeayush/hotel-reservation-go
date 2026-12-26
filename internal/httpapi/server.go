@@ -1,4 +1,4 @@
-// Package httpapi is the REST API (IMPLEMENTATION_PLAN.md §10): routing,
+// Package httpapi is the REST API: routing,
 // middleware, JSON DTOs and the single error-to-status mapping. Handlers
 // decode, call one service method, and encode; they hold no business rules and
 // never import the store.
@@ -18,7 +18,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/platform/ids"
 )
 
-// Server settings (N10).
+// Server settings.
 const (
 	readHeaderTimeout = 5 * time.Second
 	readTimeout       = 10 * time.Second
@@ -116,8 +116,7 @@ func New(d Deps) *Server {
 	handle("GET /healthz", h.healthz)
 	handle("GET /readyz", h.readyz)
 
-	// Admin: the book's hotel management (F5, F7, F8) and the curriculum's
-	// slots (F4).
+	// Admin: hotel management and slots.
 	handle("POST /v1/hotels", h.createHotel, admin)
 	handle("GET /v1/hotels", h.listHotels, admin)
 	handle("GET /v1/hotels/{hotelID}", h.getHotel, admin)
@@ -154,7 +153,7 @@ func New(d Deps) *Server {
 	handle("GET /v1/waitlist/{id}", h.getWaitlistEntry, user)
 	handle("DELETE /v1/waitlist/{id}", h.leaveWaitlist, user)
 
-	// Development only: the fake provider's checkout page (§6.2).
+	// Development only: the fake provider's checkout page.
 	if d.FakeCheckout != nil {
 		handle("POST /v1/dev/fake-checkout/{orderID}", h.fakeCheckoutPay)
 	}
@@ -177,7 +176,7 @@ func New(d Deps) *Server {
 // Handler returns the root handler, for tests (httptest.NewServer).
 func (s *Server) Handler() http.Handler { return s.handler }
 
-// Run serves on addr until ctx is cancelled, then shuts down (N10): /readyz
+// Run serves on addr until ctx is cancelled, then shuts down: /readyz
 // reports 503 for drain so a load balancer stops routing here, then in-flight
 // requests get up to 15s to finish. It returns nil after a clean shutdown.
 func (s *Server) Run(ctx context.Context, addr string, drain time.Duration) error {

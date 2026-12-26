@@ -1,7 +1,7 @@
-// Package waitlist is the curriculum's waitlist (F19, IMPLEMENTATION_PLAN.md
-// §6.6): guests queue for a sold-out stay, and when rooms are freed the
+// Package waitlist is the waitlist:
+// guests queue for a sold-out stay, and when rooms are freed the
 // promoter offers them, oldest first, as holds they have WAITLIST_OFFER_TTL to
-// pay. The offer and its hold commit together (N6), in booking's hold
+// pay. The offer and its hold commit together, in booking's hold
 // transaction.
 package waitlist
 
@@ -92,7 +92,7 @@ type JoinResult struct {
 
 var errExists = errors.New("waitlist: live entry exists")
 
-// Join queues the guest for a sold-out stay (§6.6). A stay with room is
+// Join queues the guest for a sold-out stay. A stay with room is
 // domain.ErrAvailableBookDirectly; one with a night that has no slot is
 // domain.ErrNotBookable.
 func (s *Service) Join(ctx context.Context, in JoinRequest) (JoinResult, error) {
@@ -196,7 +196,7 @@ func (s *Service) Get(ctx context.Context, guestID string, id uuid.UUID) (domain
 }
 
 // Leave is DELETE /v1/waitlist/{id}: WAITING → CANCELED; an OFFERED entry's
-// hold is canceled, which cancels the entry with it (§6.6). An ended entry is
+// hold is canceled, which cancels the entry with it. An ended entry is
 // returned as it is.
 func (s *Service) Leave(ctx context.Context, guestID string, id uuid.UUID) (domain.WaitlistEntry, error) {
 	for range leaveAttempts {
@@ -222,7 +222,7 @@ func (s *Service) Leave(ctx context.Context, guestID string, id uuid.UUID) (doma
 }
 
 // Promote offers the freed nights [from, to) of room type rt to the WAITING
-// entries that overlap them, oldest first (§6.6). Each offer is a hold;
+// entries that overlap them, oldest first. Each offer is a hold;
 // SOLD_OUT moves on to the next entry (first-fit), so a long stay doesn't
 // block a short one behind it. It returns how many offers it made.
 func (s *Service) Promote(ctx context.Context, rt int64, from, to domain.Date) (int, error) {
@@ -279,7 +279,7 @@ func (s *Service) Promote(ctx context.Context, rt int64, from, to domain.Date) (
 
 // AfterRelease is booking's OnRelease: the promoter for the nights a
 // reservation gave back. Errors are logged, never returned to the guest who
-// freed the rooms (§6.6); the job retries.
+// freed the rooms; the job retries.
 func (s *Service) AfterRelease(ctx context.Context, r domain.Reservation) {
 	if _, err := s.Promote(ctx, r.RoomTypeID, r.CheckIn, r.CheckOut); err != nil {
 		s.log.WarnContext(ctx, "promoter after release failed; the waitlist job will retry",
@@ -287,7 +287,7 @@ func (s *Service) AfterRelease(ctx context.Context, r domain.Reservation) {
 	}
 }
 
-// PromoteAll is the waitlist job's safety-net pass (§7): every room type with
+// PromoteAll is the waitlist job's safety-net pass: every room type with
 // WAITING entries, over the span of their stays.
 func (s *Service) PromoteAll(ctx context.Context) (int, error) {
 	demand, err := s.store.WaitlistDemand(ctx)

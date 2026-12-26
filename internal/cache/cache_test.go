@@ -31,7 +31,7 @@ func TestKey(t *testing.T) {
 	}
 }
 
-// The guard (§8): only a newer version writes.
+// The guard: only a newer version writes.
 func TestPut_VersionGuard(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

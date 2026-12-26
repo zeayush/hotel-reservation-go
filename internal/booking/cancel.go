@@ -20,13 +20,13 @@ const cancelAttempts = 3
 
 // CancelResult is the reservation after a cancel. RefundPending is true when
 // a refund is owed but the provider hasn't accepted it yet: the refunds job
-// retries it (N5), and the API answers 202.
+// retries it, and the API answers 202.
 type CancelResult struct {
 	Reservation   domain.Reservation
 	RefundPending bool
 }
 
-// Cancel is DELETE /v1/reservations/{id} (§6.3), the guest's cancel. A PAID
+// Cancel is DELETE /v1/reservations/{id}, the guest's cancel. A PAID
 // reservation is refunded what its room type's policy grants, and a policy
 // can forbid the cancel (domain.ErrCancellationNotAllowed). Cancelling an
 // ended reservation returns it as it is, and retries a refund still owed.
@@ -39,7 +39,7 @@ func (s *Service) Cancel(ctx context.Context, guestID string, id uuid.UUID) (Can
 	}, domain.CancelGuest)
 }
 
-// StaffCancel is DELETE /v1/admin/reservations/{id} (F18): any guest's
+// StaffCancel is DELETE /v1/admin/reservations/{id}: any guest's
 // reservation, no policy, a full refund.
 func (s *Service) StaffCancel(ctx context.Context, id uuid.UUID) (CancelResult, error) {
 	return s.cancel(ctx, id, func(domain.Reservation) error { return nil }, domain.CancelStaff)
@@ -93,7 +93,7 @@ func (s *Service) cancel(ctx context.Context, id uuid.UUID, allowed func(domain.
 }
 
 // cancelTx moves r from its current status to CANCELED and releases its rooms,
-// in one transaction (§6.3, §6.4).
+// in one transaction.
 func (s *Service) cancelTx(ctx context.Context, r domain.Reservation, reason string, refundPaise *int64) (domain.Reservation, error) {
 	var got domain.Reservation
 	err := s.store.WithTx(ctx, func(tx Tx) error {
@@ -120,7 +120,7 @@ func (s *Service) cancelTx(ctx context.Context, r domain.Reservation, reason str
 }
 
 // refundFor asks the room type's policy what a guest cancelling r now gets
-// back (F17). A veto is domain.ErrCancellationNotAllowed.
+// back. A veto is domain.ErrCancellationNotAllowed.
 func (s *Service) refundFor(ctx context.Context, r domain.Reservation) (int64, error) {
 	rt, hotel, err := s.store.RoomTypeIncludingDeleted(ctx, r.RoomTypeID)
 	if err != nil {
@@ -153,7 +153,7 @@ func owed(r domain.Reservation) bool { return r.RefundPaise > 0 && r.RefundID ==
 // settleRefund asks the provider for r's owed refund, with the reservation ID
 // as the idempotency key, so every retry (this call, the job, another DELETE)
 // is the same refund. On success r becomes REFUNDED. On failure it stays as it
-// is with the refund owed, for the job to retry (N5); that is not an error to
+// is with the refund owed, for the job to retry; that is not an error to
 // the caller.
 func (s *Service) settleRefund(ctx context.Context, r domain.Reservation) (CancelResult, error) {
 	refundID, err := s.payments.Refund(ctx, r.PaymentID, r.RefundPaise, r.ID.String())
@@ -173,7 +173,7 @@ func (s *Service) settleRefund(ctx context.Context, r domain.Reservation) (Cance
 		}
 		got = ref
 		kind, p := domain.KindRefundProcessed, notify.RefundProcessed(ref)
-		if ref.PaidAt.After(ref.CanceledAt) { // paid after it ended: a late payment (N4)
+		if ref.PaidAt.After(ref.CanceledAt) { // paid after it ended: a late payment
 			kind, p = domain.KindLatePaymentRefunded, notify.LatePaymentRefunded(ref)
 		}
 		return s.queue(ctx, tx, ref, uuid.Nil, kind, s.clock.Now(), p)

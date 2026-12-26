@@ -1,5 +1,5 @@
 // Package sharded puts one full set of services per shard behind the
-// handlers' ports (IMPLEMENTATION_PLAN.md §9). Each shard's services are wired
+// handlers' ports. Each shard's services are wired
 // exactly as with one database and never see another shard; this package
 // routes each call by the ID it carries, and merges the cross-shard reads.
 // With one shard every call goes straight through.
@@ -27,7 +27,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/waitlist"
 )
 
-// Common is what every shard shares (§9): the lock, the payment provider,
+// Common is what every shard shares: the lock, the payment provider,
 // the refund policies, the notifier and the inventory cache.
 type Common struct {
 	Clock      clock.Clock

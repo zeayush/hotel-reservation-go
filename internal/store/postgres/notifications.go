@@ -11,7 +11,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 )
 
-// Queued notifications (F20, N7, N8, §7).
+// Queued notifications.
 
 const notificationColumns = `
 id, reservation_id, waitlist_entry_id, kind, send_at, payload, status, attempts, external_id, last_error, created_at`

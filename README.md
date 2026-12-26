@@ -232,7 +232,7 @@ Measured on an Apple M1 laptop that also ran Postgres, Redis and the client. Eac
 | Redis lock | exactly 10, every run | 1.44 s | 2.21 s | 0–164 of 500 |
 | Redis stopped (optimistic only) | exactly 10, every run | 245 ms | 306 ms | 0 |
 
-**The lock is slower here.** Every guest has to queue for it, even the 490 who will only learn that the room is gone. Without it, those 490 find out from a single read. This is the worst case, with everyone after the same night. [The blog post](docs/blog/distributed-locks-in-practice.md) goes into why.
+**The lock is slower here.** Every guest has to queue for it, even the 490 who will only learn that the room is gone. Without it, those 490 find out from a single read. This is the worst case, with everyone after the same night. Checking availability before queueing should avoid most of it.
 
 With Debezium running, a changed room count reached the cache in 0.4–0.9 s.
 
@@ -302,8 +302,7 @@ hotel-reservation-go/
 │   └── store/               # postgres: all SQL; shard: the router
 ├── migrations/              # SQL migrations
 ├── deploy/                  # Compose file, Debezium config
-├── scripts/                 # invariant_check.sql
-└── docs/                    # Implementation plan, blog post
+└── scripts/                 # invariant_check.sql
 ```
 
 ---

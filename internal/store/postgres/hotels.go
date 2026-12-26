@@ -13,7 +13,7 @@ import (
 )
 
 // Deleted hotels, room types and rooms stay in their tables with deleted_at set
-// (soft delete, F8). Every read here filters them out, so to the rest of the
+// (soft delete). Every read here filters them out, so to the rest of the
 // system they don't exist; reservations that point at them are unchanged.
 
 func toPGTime(t domain.TimeOfDay) pgtype.Time {
@@ -81,7 +81,7 @@ UPDATE hotels
 RETURNING ` + hotelColumns
 
 // updateFutureOverbookingSQL copies the hotel's overbooking onto its slots from
-// $3 on (F6). Past nights keep the value they were sold under. A night already
+// $3 on. Past nights keep the value they were sold under. A night already
 // holding more than the new capacity fails reserved_bounds, and with it the
 // whole update. It uses room_inventory_hotel.
 const updateFutureOverbookingSQL = `
@@ -167,7 +167,7 @@ SELECT ` + roomTypeColumns + `,
  WHERE rt.id = $1 AND rt.deleted_at IS NULL`
 
 // roomTypeIncludingDeletedSQL is roomTypeSQL without the soft-delete filters:
-// a reservation made before a delete is still valid (§6.7), and cancelling it
+// a reservation made before a delete is still valid, and cancelling it
 // needs its policy and check-in time.
 const roomTypeIncludingDeletedSQL = `
 SELECT ` + roomTypeColumns + `,

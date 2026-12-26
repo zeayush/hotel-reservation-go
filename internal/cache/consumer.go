@@ -15,7 +15,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/platform/logging"
 )
 
-// Consumer defaults (§8, §11).
+// Consumer defaults.
 const (
 	DefaultStream = "hotel.public.room_inventory"
 	DefaultGroup  = "hotel-api"
@@ -29,7 +29,7 @@ const (
 	maxBackoff = 30 * time.Second
 )
 
-// Consumer is the CDC consumer (§8): it reads Debezium's change events for
+// Consumer is the CDC consumer: it reads Debezium's change events for
 // room_inventory from a Redis stream, with a consumer group, and writes each
 // row's new counts through the version guard.
 type Consumer struct {

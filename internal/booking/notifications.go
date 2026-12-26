@@ -12,7 +12,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/notify"
 )
 
-// queue freezes p (N8) and queues it in tx, due at at (F20). entry is set for
+// queue freezes p and queues it in tx, due at at. entry is set for
 // messages about a waitlist entry, so each entry's offer is queued once.
 func (s *Service) queue(ctx context.Context, tx Tx, r domain.Reservation, entry uuid.UUID, kind string, at time.Time, p notify.Payload) error {
 	raw, err := json.Marshal(p)
@@ -25,7 +25,7 @@ func (s *Service) queue(ctx context.Context, tx Tx, r domain.Reservation, entry 
 }
 
 // queueHeld queues the messages of a new hold: booking_held, or waitlist_offer
-// for an offer's hold (§6.6), now; and the payment reminder before the hold
+// for an offer's hold, now; and the payment reminder before the hold
 // ends, unless the hold is too short to need one or HoldReminderLead is 0.
 func (s *Service) queueHeld(ctx context.Context, tx Tx, r domain.Reservation, hotelName string) error {
 	now, link := s.clock.Now(), notify.Link(s.cfg.PublicURL, r)
@@ -45,7 +45,7 @@ func (s *Service) queueHeld(ctx context.Context, tx Tx, r domain.Reservation, ho
 }
 
 // queuePaid queues booking_confirmed now and checkin_reminder a lead before
-// check-in, unless that time has passed (a last-minute booking, §17) or
+// check-in, unless that time has passed (a last-minute booking) or
 // CheckinReminderLead is 0.
 func (s *Service) queuePaid(ctx context.Context, tx Tx, r domain.Reservation, rt domain.RoomType, hotel domain.Hotel) error {
 	now := s.clock.Now()
@@ -64,7 +64,7 @@ func (s *Service) queuePaid(ctx context.Context, tx Tx, r domain.Reservation, rt
 	return nil
 }
 
-// endOffer moves r's waitlist entry, if it has one, on with r (§6.6).
+// endOffer moves r's waitlist entry, if it has one, on with r.
 func endOffer(ctx context.Context, tx Tx, r domain.Reservation, to domain.WaitlistStatus) error {
 	if r.Source != domain.SourceWaitlist {
 		return nil

@@ -65,7 +65,7 @@ func each[T any](ctx context.Context, r *shard.Router[*Shard], fn func(context.C
 // Catalog routes the hotel, room type and room admin calls.
 type Catalog struct{ r *shard.Router[*Shard] }
 
-// CreateHotel puts the hotel on the shard with the fewest hotels (§9); its
+// CreateHotel puts the hotel on the shard with the fewest hotels; its
 // id then names that shard.
 func (c Catalog) CreateHotel(ctx context.Context, in catalog.HotelInput) (domain.Hotel, error) {
 	counts, err := each(ctx, c.r, func(ctx context.Context, sh *Shard) (int64, error) { return sh.Store.HotelCount(ctx) })
@@ -203,7 +203,7 @@ func (b Booking) Get(ctx context.Context, guestID string, id uuid.UUID) (domain.
 }
 
 // List asks every shard for the guest's reservations and merges them, newest
-// first, cut to booking.ListLimit (§9).
+// first, cut to booking.ListLimit.
 func (b Booking) List(ctx context.Context, guestID string) ([]domain.Reservation, error) {
 	per, err := each(ctx, b.r, func(ctx context.Context, sh *Shard) ([]domain.Reservation, error) {
 		return sh.Booking.List(ctx, guestID)

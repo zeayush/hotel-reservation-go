@@ -3,8 +3,6 @@ module github.com/zeayush/hotel-reservation-go
 go 1.26.0
 
 // Direct dependencies only; `go mod tidy` adds the indirect ones and go.sum.
-// Each dependency arrives in the change that first needs it
-// (IMPLEMENTATION_PLAN.md §14).
 require (
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.9.2
@@ -13,7 +11,7 @@ require (
 	github.com/testcontainers/testcontainers-go v0.40.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.40.0
 	github.com/testcontainers/testcontainers-go/modules/redis v0.40.0
-	// notification-system-go's SDK (F20), tagged pkg/client/v0.1.0 in that repo.
+	// notification-system-go's SDK, tagged pkg/client/v0.1.0 in that repo.
 	// Never commit a replace; use an uncommitted go.work.
 	github.com/zeayush/notification-system-go/pkg/client v0.1.0
 )

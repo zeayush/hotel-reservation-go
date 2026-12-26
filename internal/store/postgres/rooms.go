@@ -9,7 +9,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 )
 
-// Rooms are the book's room table (F8). No reservation points at one: rooms are
+// Rooms are the book's room table. No reservation points at one: rooms are
 // assigned at check-in. Their count per room type seeds the slots the
 // inventory window job creates.
 
@@ -87,7 +87,7 @@ UPDATE rooms AS r
 RETURNING ` + roomColumns
 
 // UpdateRoom replaces the room's type, number, floor and availability. It
-// doesn't touch existing slots (§6.7): the window job counts rooms only for
+// doesn't touch existing slots: the window job counts rooms only for
 // nights it creates. domain.ErrNotFound if the room, its hotel, or the new room
 // type (in the same hotel) is missing or deleted; a duplicate number is
 // domain.ErrConflict.

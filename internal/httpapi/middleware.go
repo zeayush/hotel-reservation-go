@@ -142,7 +142,7 @@ func recoverPanics(log *slog.Logger, ew *errorWriter) middleware {
 	}
 }
 
-// timeout gives the request context a deadline. Not http.TimeoutHandler (N10),
+// timeout gives the request context a deadline. Not http.TimeoutHandler,
 // which buffers the whole response and hides the handler's own errors: the
 // store honours the context, and a deadline surfaces as 503.
 func timeout(d time.Duration) middleware {
@@ -156,7 +156,7 @@ func timeout(d time.Duration) middleware {
 }
 
 // requireAdmin admits a request only with the configured X-Admin-Key, compared
-// in constant time. It's a stub for real operator auth (§10).
+// in constant time. It's a stub for real operator auth.
 func requireAdmin(key string, ew *errorWriter) middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -176,7 +176,7 @@ const userKey ctxKey = 1
 // real auth layer's subject would be.
 var userIDRe = regexp.MustCompile(`^[\x21-\x7E]{1,128}$`)
 
-// requireUser is the guest-auth stub (§10): it trusts X-User-ID and
+// requireUser is the guest-auth stub: it trusts X-User-ID and
 // puts it in the context. A real deployment replaces this with token checks;
 // the handlers only ever read userFrom.
 func requireUser(ew *errorWriter) middleware {

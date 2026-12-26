@@ -31,16 +31,16 @@ type roomTypeAvailability struct {
 
 type nightAvailability struct {
 	Date domain.Date `json:"date"`
-	// Capacity is the room count plus the overbooking allowance (F6).
+	// Capacity is the room count plus the overbooking allowance.
 	Capacity   int   `json:"capacity"`
 	Available  int   `json:"available"`
-	PricePaise int64 `json:"price_paise"` // the night's rate, or the base (F7)
+	PricePaise int64 `json:"price_paise"` // the night's rate, or the base
 	// Exists is false where no slot was created: the stay is NOT_BOOKABLE.
 	Exists bool `json:"exists"`
 }
 
-// availability: GET /v1/hotels/{hotelID}/availability?check_in=&check_out=&rooms=1
-// (§10). It reads committed rows without locks; the hold path checks
+// availability: GET /v1/hotels/{hotelID}/availability?check_in=&check_out=&rooms=1.
+// It reads committed rows without locks; the hold path checks
 // again, so this answer is advisory.
 func (h *handlers) availability(w http.ResponseWriter, r *http.Request) {
 	hotelID, err := pathID(r, "hotelID")

@@ -86,7 +86,7 @@ func TestInsertReservation_RoundTrip(t *testing.T) {
 	}
 }
 
-// N2 at the store level: a second insert with the same key blocks on the
+// Idempotency at the store level: a second insert with the same key blocks on the
 // first's uncommitted row, then returns no row once the first commits.
 func TestInsertReservation_SameKeyWaitsForFirstCommit(t *testing.T) {
 	t.Parallel()

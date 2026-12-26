@@ -17,7 +17,7 @@ var (
 	// errVersionConflict: the conditional update matched fewer nights than
 	// were read. The transaction was rolled back; the caller retries.
 	errVersionConflict = errors.New("booking: version conflict")
-	// errReplay: the reservation insert found the key already used (N2). The
+	// errReplay: the reservation insert found the key already used. The
 	// transaction was rolled back; the caller replays the stored reservation.
 	// It is a normal outcome, not a failure.
 	errReplay = errors.New("booking: idempotency key already used")
@@ -31,14 +31,14 @@ type HoldResult struct {
 	Replayed    bool
 }
 
-// Hold places a PENDING reservation (§6.1):
+// Hold places a PENDING reservation:
 //
 //  1. validate (today in the hotel's timezone); load the room type and hotel
-//  2. price the stay from the nightly rates (F7)
+//  2. price the stay from the nightly rates
 //  3. the key is already used → replay, or IDEMPOTENCY_MISMATCH
 //  4. lock the stay's slot keys
 //     unavailable → the optimistic path; contention → replay check, then SLOT_BUSY
-//  5. one transaction: insert the reservation FIRST (N2) → read the slots →
+//  5. one transaction: insert the reservation FIRST → read the slots →
 //     conditional update; a version conflict under the lock → release it
 //     and go optimistic
 //  6. release the lock, before any third-party call
@@ -50,7 +50,7 @@ func (s *Service) Hold(ctx context.Context, req HoldRequest) (HoldResult, error)
 		return HoldResult{}, err
 	}
 	// lockedHold has returned, so its lease is released: never hold a lock
-	// across a third-party call (§16.6). A replay gets its order too, if the
+	// across a third-party call. A replay gets its order too, if the
 	// original's order creation failed.
 	res.Reservation = s.ensureOrder(ctx, res.Reservation)
 	return res, nil
@@ -84,7 +84,7 @@ func (s *Service) hold(ctx context.Context, req HoldRequest) (HoldResult, error)
 	ttl := s.holdTTL(req)
 
 	// Step 3: the cheap check. Not the guarantee: a duplicate whose original
-	// hasn't committed passes it, and the insert in holdTx catches it (N2).
+	// hasn't committed passes it, and the insert in holdTx catches it.
 	if res, ok, err := s.replay(ctx, r); ok || err != nil {
 		return res, err
 	}
@@ -126,7 +126,7 @@ func (s *Service) lockedHold(ctx context.Context, r domain.Reservation, ttl time
 }
 
 // optimisticHold is the hold without the lock: the transaction in a retry
-// loop with full-jitter backoff (F12). Used when Redis is down, and after a
+// loop with full-jitter backoff. Used when Redis is down, and after a
 // version conflict under the lock.
 func (s *Service) optimisticHold(ctx context.Context, r domain.Reservation, ttl time.Duration, hotelName string) (HoldResult, error) {
 	for attempt := range s.cfg.OptimisticMaxRetries {
@@ -147,7 +147,7 @@ func (s *Service) holdTx(ctx context.Context, r domain.Reservation, ttl time.Dur
 	nights := r.Nights()
 	var stored domain.Reservation
 	err := s.store.WithTx(ctx, func(tx Tx) error {
-		// N2: the first write. A concurrent duplicate blocks here until its
+		// The first write. A concurrent duplicate blocks here until its
 		// original ends; if the original committed, we replay it and the
 		// inventory check never runs for the duplicate.
 		got, inserted, err := tx.InsertReservation(ctx, r, ttl)
@@ -168,7 +168,7 @@ func (s *Service) holdTx(ctx context.Context, r domain.Reservation, ttl time.Dur
 		}
 		dates, versions := make([]domain.Date, len(slots)), make([]int64, len(slots))
 		for i, sl := range slots {
-			if sl.Available() < r.Rooms { // capacity, overbooking included (F6)
+			if sl.Available() < r.Rooms { // capacity, overbooking included
 				return fmt.Errorf("no availability for %s: %w", sl.Date, domain.ErrSoldOut)
 			}
 			dates[i], versions[i] = sl.Date, sl.Version
@@ -183,7 +183,7 @@ func (s *Service) holdTx(ctx context.Context, r domain.Reservation, ttl time.Dur
 		}
 
 		if r.Source == domain.SourceWaitlist {
-			// N6: the offer and its hold commit together, or neither does.
+			// The offer and its hold commit together, or neither does.
 			ok, err := tx.MarkOffered(ctx, r.WaitlistEntryID, got.ID)
 			if err != nil {
 				return err

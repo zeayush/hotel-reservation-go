@@ -7,7 +7,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 )
 
-// F7: a night's rate overrides the base price; other nights cost the base.
+// A night's rate overrides the base price; other nights cost the base.
 func TestRates(t *testing.T) {
 	t.Parallel()
 	s, _, h, rt := fixture(t) // base 600_000

@@ -28,7 +28,7 @@ const (
 	OpRefund
 )
 
-// Fake is an in-memory provider (§6.2): development and tests only, and
+// Fake is an in-memory provider: development and tests only, and
 // everything is lost on restart. Orders are order_fake_<n>, payments
 // pay_fake_<n>, refunds rfnd_fake_<n>. Checkout stands in for the gateway's
 // checkout page. It is safe for concurrent use.

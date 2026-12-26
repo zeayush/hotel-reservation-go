@@ -1,4 +1,4 @@
--- The invariant check (IMPLEMENTATION_PLAN.md §4, F26). Run it after every
+-- The invariant check. Run it after every
 -- test and demo, on every shard: it must find 0 violations.
 --
 -- For every (room type, night), total_reserved must equal the rooms held by

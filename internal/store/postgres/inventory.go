@@ -22,7 +22,7 @@ import (
 const slotColumns = `ri.hotel_id, ri.room_type_id, ri.stay_date, ri.total_inventory, ri.total_reserved, ri.overbooking_pct, ri.version`
 
 // upsertSlotsSQL creates or resizes one slot per night in [$2, $3] (inclusive),
-// copying the hotel's id and overbooking onto each row (F6). A night where the
+// copying the hotel's id and overbooking onto each row. A night where the
 // rooms already reserved would exceed the new capacity is skipped: the DO
 // UPDATE's WHERE is false, so the row is neither changed nor returned. Resizing
 // bumps the version, so a booker that read the old row conflicts instead of
@@ -156,7 +156,7 @@ func (t *Tx) ReadSlots(ctx context.Context, rt int64, from, to domain.Date) ([]d
 	return out, nil
 }
 
-// reserveSlotsSQL is the version check (F12, §6.1 step 5). Each night matches
+// reserveSlotsSQL is the version check. Each night matches
 // only if its version is still the one read and the rooms still fit within its
 // capacity. Under READ COMMITTED, a writer that blocked on another's row lock
 // re-evaluates this WHERE against the committed row, so the second of two
@@ -189,7 +189,7 @@ func (t *Tx) ReserveSlots(ctx context.Context, rt int64, nights []domain.Date, v
 	return tag.RowsAffected(), nil
 }
 
-// fillWindowSQL creates the slots the inventory window is missing (F3): for
+// fillWindowSQL creates the slots the inventory window is missing: for
 // every live room type with at least one available room, a slot per night
 // from the hotel's today ($1 in its timezone) for $2 nights, sized to the room
 // count and carrying the hotel's overbooking. Existing slots are left alone,

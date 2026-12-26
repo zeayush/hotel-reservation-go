@@ -1,9 +1,9 @@
 # The hotel stack's dependencies: Postgres and Redis. The API runs on the host
 # (make up-deps, then make run-api). Debezium (the "cdc" profile, make up-cdc)
-# streams room_inventory changes to Redis for the inventory cache (§8); it
+# streams room_inventory changes to Redis for the inventory cache; it
 # needs the schema, so it starts after make migrate.
 #
-# Two shard databases (§9) in the one Postgres: hotel (shard 0) and
+# Two shard databases in the one Postgres: hotel (shard 0) and
 # hotel_shard1, created by postgres/init on a fresh volume. SHARD_URLS in .env
 # picks how many the API uses; each has its own Debezium.
 #
@@ -14,7 +14,7 @@ name: hotel
 services:
   postgres:
     image: postgres:17
-    # Debezium reads the logical change stream (§8).
+    # Debezium reads the logical change stream.
     command: ["postgres", "-c", "wal_level=logical", "-c", "max_wal_senders=4", "-c", "max_replication_slots=4"]
     environment:
       POSTGRES_DB: hotel

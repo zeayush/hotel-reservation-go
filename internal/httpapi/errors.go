@@ -17,11 +17,11 @@ var (
 	errIdempotencyKeyRequired = errors.New("the Idempotency-Key header is required")
 	errNoRoute                = errors.New("no such route")
 	errPanic                  = errors.New("handler panic")
-	// errLatePayment: the payment was captured after the hold lapsed (N4).
+	// errLatePayment: the payment was captured after the hold lapsed.
 	errLatePayment = errors.New("the reservation is no longer awaiting payment; the payment is refunded in full")
 )
 
-// errorBody is the one error envelope every endpoint uses (§10):
+// errorBody is the one error envelope every endpoint uses:
 //
 //	{"error": {"code": "SOLD_OUT", "message": "...", "waitlist_eligible": true, "request_id": "..."}}
 type errorBody struct {
@@ -47,7 +47,7 @@ func e(status int, code, msg string) apiError {
 	return apiError{status: status, detail: errorDetail{Code: code, Message: msg}}
 }
 
-// classify maps an error to its response (§10). Most specific first. The
+// classify maps an error to its response. Most specific first. The
 // message of an unknown error is never sent: internals don't leak to clients.
 func classify(err error) apiError {
 	var (

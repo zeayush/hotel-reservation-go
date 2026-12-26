@@ -1,9 +1,9 @@
-// Package payment talks to the payment provider (IMPLEMENTATION_PLAN.md §6.2).
+// Package payment talks to the payment provider.
 // The provider is the source of truth for whether money moved: the pay flow
 // fetches the payment from it rather than trusting what the client claims.
 //
-// The fake (fake.go) is the only provider. The payment orchestrator from the
-// curriculum's Payments chapter plugs in behind Provider later (§19).
+// The fake (fake.go) is the only provider. A real gateway would plug in behind
+// Provider.
 package payment
 
 import (
@@ -36,7 +36,7 @@ type Payment struct {
 var ErrUnknownPayment = errors.New("payment: unknown payment")
 
 // Provider is a payment gateway. It is one of the interfaces declared by its
-// implementation rather than its consumer (§16.3), because the implementation
+// implementation rather than its consumer, because the implementation
 // is chosen at run time.
 type Provider interface {
 	// Name is stored on the reservation as payment_provider.

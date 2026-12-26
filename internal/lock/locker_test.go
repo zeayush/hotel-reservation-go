@@ -23,8 +23,8 @@ func newMemoryLocker(*testing.T) Locker { return NewMemory(clock.Real{}) }
 
 func newRedisLocker(t *testing.T) Locker { return NewRedis(redistest.New(t), clock.Real{}) }
 
-// The IMPLEMENTATION_PLAN.md §12 lock tests, run against both implementations, so Memory
-// can stand in for Redis in booking's unit tests.
+// The lock tests, run against both implementations, so Memory can
+// stand in for Redis in booking's unit tests.
 func TestMemoryLocker(t *testing.T) { runLockerSuite(t, newMemoryLocker) }
 
 func TestRedisLocker(t *testing.T) { runLockerSuite(t, newRedisLocker) }

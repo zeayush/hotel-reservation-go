@@ -10,7 +10,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/waitlist"
 )
 
-// Guest waitlist routes (§6.6, F19). All sit behind requireUser.
+// Guest waitlist routes. All sit behind requireUser.
 
 type joinWaitlistRequest struct {
 	RoomTypeID int64       `json:"room_type_id"`

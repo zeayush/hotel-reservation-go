@@ -134,7 +134,7 @@ func count(t *testing.T, pool *pgxpool.Pool, table string) int {
 	return n
 }
 
-// §9's sharding test, N = 2: hotels spread over the shards, everything about
+// N = 2: hotels spread over the shards, everything about
 // a hotel lands on its shard, IDs route back, and the guest's list merges.
 func TestSharding_TwoShards(t *testing.T) {
 	t.Parallel()

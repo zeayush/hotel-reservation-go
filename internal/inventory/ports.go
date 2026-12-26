@@ -20,7 +20,7 @@ type Store interface {
 	FillWindow(ctx context.Context, now time.Time, days int) (int64, error)
 }
 
-// SlotCache is the inventory cache (§8). *cache.Cache satisfies it.
+// SlotCache is the inventory cache. *cache.Cache satisfies it.
 type SlotCache interface {
 	// Slots returns the nights [from, to) of each room type; complete is
 	// false if any is missing.

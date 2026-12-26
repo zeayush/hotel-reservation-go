@@ -10,7 +10,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 )
 
-// Pay, cancel and the fake provider's checkout (§6.2, §6.3, §10).
+// Pay, cancel and the fake provider's checkout.
 
 func reservationID(r *http.Request) (uuid.UUID, error) {
 	id, err := uuid.Parse(r.PathValue("id"))
@@ -43,7 +43,7 @@ type payRequest struct {
 
 // pay: POST /v1/reservations/{id}/payment with {"payment_id"}. 200 when paid or
 // rejected; 202 while the provider hasn't settled; 409 INVALID_STATE when the
-// payment came after the hold lapsed and is refunded in full (N4).
+// payment came after the hold lapsed and is refunded in full.
 func (h *handlers) pay(w http.ResponseWriter, r *http.Request) {
 	id, err := reservationID(r)
 	if err != nil {
@@ -82,7 +82,7 @@ func (h *handlers) cancelReservation(w http.ResponseWriter, r *http.Request) {
 	h.writeCancel(w, r, res, err)
 }
 
-// staffCancel: DELETE /v1/admin/reservations/{id} (F18): no policy, a full
+// staffCancel: DELETE /v1/admin/reservations/{id}: no policy, a full
 // refund.
 func (h *handlers) staffCancel(w http.ResponseWriter, r *http.Request) {
 	id, err := reservationID(r)

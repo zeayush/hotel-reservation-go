@@ -1,4 +1,4 @@
-// Command racer is the demo (IMPLEMENTATION_PLAN.md §13, F25): it seeds one
+// Command racer is the demo: it seeds one
 // room type through the admin API, fires N booking requests at the API at the
 // same instant, prints who won, and runs the invariant check.
 //
@@ -88,7 +88,7 @@ func parseFlags() options {
 	flag.StringVar(&o.url, "url", envOr("RACER_URL", "http://localhost:8081"), "API base URL")
 	flag.StringVar(&o.adminKey, "admin-key", envOr("ADMIN_API_KEY", "dev-admin-key-change-me"), "X-Admin-Key for seeding")
 	flag.StringVar(&o.db, "db", envOr("SHARD_URLS", envOr("DATABASE_URL", "postgres://hotel:hotel@localhost:5433/hotel?sslmode=disable")),
-		"Postgres URLs for the invariant check, comma-separated: every shard (§9)")
+		"Postgres URLs for the invariant check, comma-separated: every shard")
 	flag.StringVar(&o.invariantPath, "invariant", "scripts/invariant_check.sql", "invariant check SQL")
 	flag.IntVar(&o.n, "n", 2, "simultaneous requests")
 	flag.IntVar(&o.inventory, "inventory", 1, "rooms per night")
@@ -255,7 +255,7 @@ func bookingRequest(ctx context.Context, o options, s seeded, i int) *http.Reque
 		panic(err) // the URL was already used to seed
 	}
 	req.Header.Set("Content-Type", "application/json")
-	// Distinct per request: with one key, N2 would make them one reservation
+	// Distinct per request: with one key, they would all be one reservation
 	// (correct, but not the demo).
 	req.Header.Set("X-User-ID", fmt.Sprintf("racer-%s-%d", s.run, i+1))
 	req.Header.Set("Idempotency-Key", fmt.Sprintf("racer-%s-%d", s.run, i+1))

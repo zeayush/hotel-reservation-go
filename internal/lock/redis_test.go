@@ -12,7 +12,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/testutil/redistest"
 )
 
-// IMPLEMENTATION_PLAN.md §12: only the token's owner can release.
+// Only the token's owner can release.
 func TestRedis_OnlyOwnerReleases(t *testing.T) {
 	t.Parallel()
 	rdb := redistest.New(t)

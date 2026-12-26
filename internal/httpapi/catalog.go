@@ -11,7 +11,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 )
 
-// The book's hotel management (§10, F5, F8): CRUD for hotels, room types and
+// The book's hotel management: CRUD for hotels, room types and
 // rooms. All sit behind requireAdmin. Create is 201, read and replace 200,
 // delete 204. Deletes are soft. PUT replaces: a field left out takes its
 // default.
@@ -95,7 +95,7 @@ func (h *handlers) getHotel(w http.ResponseWriter, r *http.Request) {
 
 // updateHotel: PUT /v1/hotels/{hotelID}. A new overbooking_pct applies to the
 // hotel's slots from today on; 409 BELOW_RESERVED if a night already holds
-// more than it allows (F6).
+// more than it allows.
 func (h *handlers) updateHotel(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r, "hotelID")
 	if err != nil {
@@ -338,7 +338,7 @@ func (h *handlers) getRoom(w http.ResponseWriter, r *http.Request) {
 }
 
 // updateRoom: PUT /v1/rooms/{roomID}. "available": false marks it under
-// maintenance; existing slots don't change (§6.7).
+// maintenance; existing slots don't change.
 func (h *handlers) updateRoom(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r, "roomID")
 	if err != nil {

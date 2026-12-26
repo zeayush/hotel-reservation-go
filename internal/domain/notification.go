@@ -19,7 +19,7 @@ const (
 	NotificationFailed  NotificationStatus = "FAILED"
 )
 
-// Notification kinds: the template keys in notification-system-go (§7).
+// Notification kinds: the template keys in notification-system-go.
 const (
 	KindBookingHeld         = "booking_held"
 	KindHoldExpiring        = "hold_expiring"
@@ -34,7 +34,7 @@ const (
 )
 
 // Notification is a message queued in the same transaction as the change it
-// reports, with its payload frozen then (N8), and sent by the reminders job
+// reports, with its payload frozen then, and sent by the reminders job
 // at SendAt. Its ID is also notification-system-go's idempotency key.
 type Notification struct {
 	ID              uuid.UUID

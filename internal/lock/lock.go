@@ -1,6 +1,5 @@
-// Package lock is the distributed lock per slot (curriculum: "Redis SET NX
-// with TTL"): a lease over the (room type, night) keys of a stay, taken all
-// or nothing.
+// Package lock is the distributed lock per slot, Redis SET NX with a TTL:
+// a lease over the (room type, night) keys of a stay, taken all or nothing.
 //
 // The lock keeps concurrent bookers of the same nights out of each other's
 // way. Correctness still comes from the database: the version check on the
@@ -28,15 +27,14 @@ var (
 	// wait. The caller answers SLOT_BUSY.
 	ErrNotAcquired = errors.New("lock: not acquired within wait time")
 	// ErrUnavailable means Redis failed. The caller falls back to optimistic
-	// locking (curriculum: "optimistic locking with version counter as
-	// fallback").
+	// locking on the slots' version counter.
 	ErrUnavailable = errors.New("lock: backend unavailable")
 	// ErrLockLost means the lease expired before Release, or another holder
 	// owns a key now.
 	ErrLockLost = errors.New("lock: lease no longer held")
 )
 
-// Defaults (IMPLEMENTATION_PLAN.md §11).
+// Defaults.
 const (
 	DefaultTTL  = 5 * time.Second
 	DefaultWait = 2 * time.Second
@@ -89,7 +87,7 @@ func Keys(roomTypeID int64, nights []domain.Date) []string {
 		keys[i] = fmt.Sprintf("lock:inv:{rt:%d}:%s", roomTypeID, d)
 	}
 	// YYYY-MM-DD sorts lexically in date order, and the prefix is shared, so
-	// this is date order: the global lock order (IMPLEMENTATION_PLAN.md §5.3).
+	// this is date order: the global lock order.
 	slices.Sort(keys)
 	return slices.Compact(keys)
 }

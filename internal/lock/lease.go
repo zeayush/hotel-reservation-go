@@ -33,7 +33,7 @@ func (b *leaseBase) releaseOnce(fn func() error) error {
 	return b.releaseErr
 }
 
-// Acquire-loop backoff (IMPLEMENTATION_PLAN.md §5.2): full jitter, 5ms doubling to 100ms.
+// Acquire-loop backoff: full jitter, 5ms doubling to 100ms.
 const (
 	backoffStart = 5 * time.Millisecond
 	backoffMax   = 100 * time.Millisecond

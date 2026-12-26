@@ -11,7 +11,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 )
 
-// Guest reservation routes (§10). All sit behind requireUser.
+// Guest reservation routes. All sit behind requireUser.
 
 type guestDTO struct {
 	Name  string `json:"name"`
@@ -58,7 +58,7 @@ type reservationResponse struct {
 
 // createReservation: POST /v1/reservations with Idempotency-Key and X-User-ID.
 // 201 for a new hold; 200 + Idempotent-Replayed: true for a replay, with the
-// reservation's current state (N2).
+// reservation's current state.
 func (h *handlers) createReservation(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if key == "" {

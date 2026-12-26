@@ -11,8 +11,8 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 )
 
-// Waitlist entries (F19, N6, §6.6). The entry row is last in the global lock
-// order (§5.3): every statement that changes one runs after the reservation
+// Waitlist entries. The entry row is last in the global lock
+// order: every statement that changes one runs after the reservation
 // and inventory writes of its transaction.
 
 const waitlistColumns = `
@@ -123,7 +123,7 @@ func (s *Store) WaitlistDemand(ctx context.Context) ([]domain.WaitlistDemand, er
 	return out, nil
 }
 
-// markOfferedSQL is WAITING → OFFERED, in the offer's hold transaction (N6).
+// markOfferedSQL is WAITING → OFFERED, in the offer's hold transaction.
 const markOfferedSQL = `
 UPDATE waitlist_entries
    SET status = 'OFFERED', offered_reservation_id = $2, updated_at = now()

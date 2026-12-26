@@ -1,5 +1,5 @@
 // Package rates sets and reads the price of each night of a room type: the
-// book's Rate service (F7). A night with no rate of its own costs the room
+// book's Rate service. A night with no rate of its own costs the room
 // type's base price. The booking package prices a stay from the same SQL when
 // it places a hold, and the price is fixed from then on.
 package rates

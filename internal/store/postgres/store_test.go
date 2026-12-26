@@ -119,7 +119,7 @@ func TestNotFound(t *testing.T) {
 	}
 }
 
-// F8: a deleted hotel takes its room types with it, everywhere they're read.
+// A deleted hotel takes its room types with it, everywhere they're read.
 func TestSoftDelete_HotelHidesItsRoomTypes(t *testing.T) {
 	t.Parallel()
 	s, _, h, rt := fixture(t)
@@ -169,7 +169,7 @@ func TestSoftDelete_RoomType(t *testing.T) {
 	}
 }
 
-// F6: changing the hotel's overbooking moves its slots from today on, and
+// Changing the hotel's overbooking moves its slots from today on, and
 // leaves earlier nights alone.
 func TestUpdateHotel_OverbookingReachesFutureSlots(t *testing.T) {
 	t.Parallel()

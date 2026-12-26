@@ -29,7 +29,7 @@ const (
 	// PayInProgress: the provider hasn't settled the payment. 202; ask again.
 	PayInProgress
 	// PayLateRefunded: the payment was captured after the hold had lapsed. It
-	// is refunded in full (N4), or owed if the refund call failed. 409.
+	// is refunded in full, or owed if the refund call failed. 409.
 	PayLateRefunded
 )
 
@@ -39,7 +39,7 @@ type PayResult struct {
 	Outcome     PayOutcome
 }
 
-// Pay is POST /v1/reservations/{id}/payment (§6.2). The payment is fetched
+// Pay is POST /v1/reservations/{id}/payment. The payment is fetched
 // from the provider, the source of truth: a client can't claim a payment that
 // didn't happen, or one for another order or amount.
 func (s *Service) Pay(ctx context.Context, guestID string, id uuid.UUID, paymentID string) (PayResult, error) {
@@ -91,7 +91,7 @@ func (s *Service) alreadyRecorded(r domain.Reservation) PayResult {
 }
 
 // captured is PENDING → PAID; or, if the hold has lapsed, a late payment that
-// is refunded in full (N4).
+// is refunded in full.
 func (s *Service) captured(ctx context.Context, r domain.Reservation, paymentID string) (PayResult, error) {
 	// The messages name the hotel and room type; read them before the
 	// transaction. A deleted one still confirms a reservation made before.
@@ -148,7 +148,7 @@ func (s *Service) captured(ctx context.Context, r domain.Reservation, paymentID 
 	s.log.WarnContext(ctx, "payment arrived after the hold lapsed; refunding in full",
 		slog.String(logging.KeyReservationID, r.ID.String()), slog.String("status", string(got.Status)))
 	// A failed refund is not the caller's error: it stays owed and the
-	// refunds job retries it (N5).
+	// refunds job retries it.
 	settled, err := s.settleRefund(ctx, got)
 	if err != nil {
 		return PayResult{}, fmt.Errorf("pay %s: %w", r.ID, err)
@@ -156,7 +156,7 @@ func (s *Service) captured(ctx context.Context, r domain.Reservation, paymentID 
 	return PayResult{Reservation: settled.Reservation, Outcome: PayLateRefunded}, nil
 }
 
-// failed is PENDING → REJECTED, releasing the inventory (§6.2).
+// failed is PENDING → REJECTED, releasing the inventory.
 func (s *Service) failed(ctx context.Context, r domain.Reservation) (PayResult, error) {
 	var got domain.Reservation
 	err := s.store.WithTx(ctx, func(tx Tx) error {
@@ -171,7 +171,7 @@ func (s *Service) failed(ctx context.Context, r domain.Reservation) (PayResult, 
 		if err := releaseTx(ctx, tx, rej); err != nil {
 			return err
 		}
-		// No REJECTED template yet (§19): nothing is queued.
+		// No REJECTED template yet: nothing is queued.
 		return endOffer(ctx, tx, rej, domain.WaitlistCanceled)
 	})
 	switch {

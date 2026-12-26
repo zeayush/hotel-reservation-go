@@ -32,9 +32,9 @@ linters:
     forbidigo:
       forbid:
         - pattern: ^os\.Getenv$
-          msg: read configuration through internal/config (Conventions §9)
+          msg: read configuration through internal/config
         - pattern: ^http\.TimeoutHandler$
-          msg: use a context deadline instead (A15)
+          msg: use a context deadline instead
 
     revive:
       rules:
@@ -73,7 +73,7 @@ linters:
             - "!**/internal/notify/**"
           deny:
             - pkg: github.com/zeayush/notification-system-go/pkg/client
-              desc: only notify/http.go uses the SDK (F20)
+              desc: only notify/http.go uses the SDK
 
   exclusions:
     # Unchecked Close, Flush and Fprintf errors.

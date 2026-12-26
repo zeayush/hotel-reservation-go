@@ -10,7 +10,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 )
 
-// Rates are the book's room_type_rate (F7): a price per (room type, night). A
+// Rates are the book's room_type_rate: a price per (room type, night). A
 // night with no row costs the room type's base price.
 
 // setRatesSQL writes one rate per night in [$3, $4] (inclusive), only for a live

@@ -1,5 +1,5 @@
-// Package cache is the book's inventory cache (F21, IMPLEMENTATION_PLAN.md
-// §8): each slot's counts in a Redis hash, written only through a version
+// Package cache is the book's inventory cache:
+// each slot's counts in a Redis hash, written only through a version
 // guard, by the CDC consumer and by fills after a miss. The booking path never
 // reads it.
 package cache

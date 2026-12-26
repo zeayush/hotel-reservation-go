@@ -2,8 +2,8 @@ package ids
 
 import "github.com/google/uuid"
 
-// Sharded stamps shard Shard of N into the last byte of Gen's IDs
-// (IMPLEMENTATION_PLAN.md §9), so a reservation or waitlist entry names its
+// Sharded stamps shard Shard of N into the last byte of Gen's IDs,
+// so a reservation or waitlist entry names its
 // shard: ShardOf(id, N) = Shard. The byte is random in a v7 UUID, so nothing
 // else about the ID changes. With N <= 1 the IDs are Gen's, untouched.
 type Sharded struct {

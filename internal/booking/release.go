@@ -15,7 +15,7 @@ import (
 var errNoChange = errors.New("booking: reservation changed concurrently")
 
 // releaseTx gives r's rooms back, in the transaction that moved it out of
-// PENDING or PAID (§6.4). It takes no Redis lock: a booker holding the lock on
+// PENDING or PAID. It takes no Redis lock: a booker holding the lock on
 // one of these nights sees a version conflict and finishes optimistically.
 func releaseTx(ctx context.Context, tx Tx, r domain.Reservation) error {
 	n, err := tx.ReleaseSlots(ctx, r.RoomTypeID, r.CheckIn, r.CheckOut, r.Rooms)
@@ -32,7 +32,7 @@ func releaseTx(ctx context.Context, tx Tx, r domain.Reservation) error {
 
 // promoteTimeout bounds the promoter run after a release. It runs detached
 // from the request: the guest who freed the rooms has their answer either way,
-// and the waitlist job is the safety net (§6.6).
+// and the waitlist job is the safety net.
 const promoteTimeout = 10 * time.Second
 
 // released runs after a transaction that freed r's rooms has committed: the

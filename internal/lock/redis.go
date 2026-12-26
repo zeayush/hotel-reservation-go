@@ -23,7 +23,7 @@ func loadScript(name string) *redis.Script {
 	return redis.NewScript(string(src))
 }
 
-// Redis is the Redis-backed Locker (IMPLEMENTATION_PLAN.md §5.2): SET NX PX on every key of a
+// Redis is the Redis-backed Locker: SET NX PX on every key of a
 // stay, in one Lua script so a stay never holds some of its nights.
 type Redis struct {
 	rdb   redis.Scripter

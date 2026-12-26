@@ -85,7 +85,7 @@ func (h *handlers) healthz(w http.ResponseWriter, _ *http.Request) {
 }
 
 // readyz reports whether this process should receive traffic. Redis down is
-// still 200: bookings fall back to optimistic locking without it (§5.2), so a
+// still 200: bookings fall back to optimistic locking without it, so a
 // load balancer should keep the process in rotation.
 func (h *handlers) readyz(w http.ResponseWriter, r *http.Request) {
 	if h.draining() {

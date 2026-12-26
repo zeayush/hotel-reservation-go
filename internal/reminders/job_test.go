@@ -118,7 +118,7 @@ func TestRun_SendsDueAndLeavesTheRest(t *testing.T) {
 	}
 }
 
-// N7: a reminder whose reservation moved on is SKIPPED, not sent.
+// A reminder whose reservation moved on is SKIPPED, not sent.
 func TestRun_SkipsStaleReminders(t *testing.T) {
 	t.Parallel()
 	s, rec, clk := newFakeStore(), notify.NewRecording(), clock.NewManual(t0)

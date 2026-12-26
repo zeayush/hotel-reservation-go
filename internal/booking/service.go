@@ -1,16 +1,16 @@
-// Package booking is the Reservation service (§5, §6): holding inventory
+// Package booking is the Reservation service: holding inventory
 // without ever double-booking it. Three guards protect every hold:
 //
-//  1. a Redis lock over the stay's slot keys (internal/lock, F11), which turns
+//  1. a Redis lock over the stay's slot keys (internal/lock), which turns
 //     contention away before it reaches Postgres;
-//  2. a conditional UPDATE that matches only the row versions it read (F12);
-//  3. the reserved_bounds CHECK constraint (F13).
+//  2. a conditional UPDATE that matches only the row versions it read;
+//  3. the reserved_bounds CHECK constraint.
 //
 // The lock can be lost (its TTL runs out under a slow holder, Redis fails
 // over) and the code assumes it will be; the version check and the constraint
 // are the guarantee.
 //
-// Global lock order, which every path follows (§5.3): Redis slot locks (by
+// Global lock order, which every path follows: Redis slot locks (by
 // date) → reservation row → inventory rows (by date) → waitlist entry row.
 // Breaking it deadlocks Redis against Postgres.
 package booking
@@ -32,7 +32,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/platform/logging"
 )
 
-// Config is booking's part of §11.
+// Config tunes booking; each field names its environment variable.
 type Config struct {
 	LockTTL              time.Duration // LOCK_TTL
 	LockWait             time.Duration // LOCK_WAIT
@@ -46,7 +46,7 @@ type Config struct {
 	HoldReminderLead    time.Duration // HOLD_REMINDER_LEAD
 }
 
-// DefaultConfig returns §11's defaults.
+// DefaultConfig returns the defaults.
 func DefaultConfig() Config {
 	return Config{
 		LockTTL:              lock.DefaultTTL,
@@ -62,7 +62,7 @@ func DefaultConfig() Config {
 }
 
 // ReleaseFunc is told, after the commit, that r's rooms were given back
-// (cancel, reject, expire). main wires it to the waitlist promoter (§6.6);
+// (cancel, reject, expire). main wires it to the waitlist promoter;
 // booking can't import waitlist, which places holds through booking.
 type ReleaseFunc func(ctx context.Context, r domain.Reservation)
 

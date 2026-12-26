@@ -10,7 +10,7 @@ import (
 
 // Log writes each message to the log instead of sending it: the default
 // notifier (NOTIFIER=log), for development without notification-system-go.
-// Email and phone are masked (§16.10).
+// Email and phone are masked.
 type Log struct {
 	log *slog.Logger
 }

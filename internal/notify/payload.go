@@ -16,8 +16,8 @@ type Recipient struct {
 	Phone  string `json:"phone,omitempty"`
 }
 
-// Payload is what the notifications row stores, frozen when it is queued
-// (N8): a later change to the reservation doesn't rewrite a queued message.
+// Payload is what the notifications row stores, frozen when it is queued:
+// a later change to the reservation doesn't rewrite a queued message.
 // Data's keys are the template variables in notification-system-go's
 // internal/template/seed/hotel.
 type Payload struct {
@@ -112,7 +112,7 @@ func RefundProcessed(r domain.Reservation) Payload {
 	}}
 }
 
-// LatePaymentRefunded is late_payment_refunded (N4).
+// LatePaymentRefunded is late_payment_refunded.
 func LatePaymentRefunded(r domain.Reservation) Payload {
 	return Payload{To: to(r.GuestID, r.Guest), Data: map[string]any{
 		"reservation_id":      r.ID.String(),

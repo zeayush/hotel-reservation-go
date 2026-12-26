@@ -107,7 +107,7 @@ func TestPatchSlot(t *testing.T) {
 	}
 }
 
-// F13: whatever the code above does, the database refuses to reserve more than
+// Whatever the code above does, the database refuses to reserve more than
 // the capacity, overbooking included.
 func TestReservedBoundsConstraint(t *testing.T) {
 	t.Parallel()
@@ -142,7 +142,7 @@ func TestReservedBoundsConstraint(t *testing.T) {
 	}
 }
 
-// F3: the window job creates the missing nights from each hotel's today, sized
+// The window job creates the missing nights from each hotel's today, sized
 // to its available rooms, and leaves existing slots alone.
 func TestFillWindow(t *testing.T) {
 	t.Parallel()

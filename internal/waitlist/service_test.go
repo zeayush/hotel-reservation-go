@@ -41,7 +41,7 @@ func (s waitlistStore) WithTx(ctx context.Context, fn func(waitlist.Tx) error) e
 
 const offerTTL = 30 * time.Minute
 
-// env is the whole Day 6 loop on one database: booking releases rooms, the
+// env is the whole loop on one database: booking releases rooms, the
 // waitlist offers them, the reminders job sends what both queued.
 type env struct {
 	pool     *pgxpool.Pool
@@ -176,7 +176,7 @@ func (e *env) offersTo(guest string) []notify.Message {
 	return out
 }
 
-// The chain of §6.6: A has the last room, B and C wait; A cancels and B is
+// The chain: A has the last room, B and C wait; A cancels and B is
 // offered it; B doesn't pay, the offer lapses, and C is offered it. Each
 // offer is sent exactly once.
 func TestWaitlist_Chain(t *testing.T) {

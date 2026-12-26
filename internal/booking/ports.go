@@ -24,7 +24,7 @@ type Store interface {
 	// cancelling one still needs its policy and check-in time.
 	RoomTypeIncludingDeleted(ctx context.Context, id int64) (domain.RoomType, domain.Hotel, error)
 	// NightlyPrices returns the price of each night of [from, to): its rate, or
-	// the room type's base price (F7).
+	// the room type's base price.
 	NightlyPrices(ctx context.Context, rt int64, from, to domain.Date) ([]domain.Rate, error)
 	ReservationByKey(ctx context.Context, guestID, key string) (domain.Reservation, error)
 	Reservation(ctx context.Context, id uuid.UUID) (domain.Reservation, error)
@@ -34,19 +34,19 @@ type Store interface {
 	// none, and returns the row as it now is.
 	SetPaymentOrder(ctx context.Context, id uuid.UUID, provider, orderID string) (domain.Reservation, error)
 	// ClaimDueRefunds returns reservations whose refund is owed and due at
-	// now, after scheduling each one's next try (N5).
+	// now, after scheduling each one's next try.
 	ClaimDueRefunds(ctx context.Context, now time.Time, limit int) ([]domain.Reservation, error)
 	// ArchiveReservations moves finished reservations that checked out before
-	// before to the archive, at most limit of them, and returns how many (F23).
+	// before to the archive, at most limit of them, and returns how many.
 	ArchiveReservations(ctx context.Context, before domain.Date, limit int) (int, error)
 }
 
 // Tx is what booking does inside a transaction, in the global lock order:
-// reservation row → inventory rows → waitlist entry row (§5.3). Every state
+// reservation row → inventory rows → waitlist entry row. Every state
 // change returns ok = false when the reservation was no longer in the expected
 // state.
 type Tx interface {
-	// InsertReservation is the first write of a hold (N2). inserted is false
+	// InsertReservation is the first write of a hold. inserted is false
 	// when the guest already has a reservation with this key.
 	InsertReservation(ctx context.Context, r domain.Reservation, holdTTL time.Duration) (stored domain.Reservation, inserted bool, err error)
 	ReadSlots(ctx context.Context, rt int64, from, to domain.Date) ([]domain.Slot, error)
@@ -61,10 +61,10 @@ type Tx interface {
 	MarkRefunded(ctx context.Context, id uuid.UUID, refundID string) (domain.Reservation, bool, error)
 	ClaimExpired(ctx context.Context, before time.Time) (domain.Reservation, bool, error)
 
-	// QueueNotification queues a message in this transaction (F20, N8); a
+	// QueueNotification queues a message in this transaction; a
 	// duplicate of (reservation, entry, kind) is ignored.
 	QueueNotification(ctx context.Context, n domain.Notification) error
-	// MarkOffered is WAITING → OFFERED for an offer's hold (N6). ok is false
+	// MarkOffered is WAITING → OFFERED for an offer's hold. ok is false
 	// if the entry is no longer WAITING.
 	MarkOffered(ctx context.Context, entryID, reservationID uuid.UUID) (bool, error)
 	// EndOffer moves an OFFERED entry on with its hold; any other entry is

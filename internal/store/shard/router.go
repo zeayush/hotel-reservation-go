@@ -1,5 +1,4 @@
-// Package shard routes by hotel (the book's sharding, IMPLEMENTATION_PLAN.md
-// §9). A hotel's shard is hotel_id % N; room type and room ids are made on
+// Package shard routes by hotel. A hotel's shard is hotel_id % N; room type and room ids are made on
 // their hotel's shard with the same residue, and reservation and waitlist
 // UUIDs carry the shard in their last byte (ids.Sharded). Router is generic:
 // cmd/api and internal/sharded route per-shard service sets with it.

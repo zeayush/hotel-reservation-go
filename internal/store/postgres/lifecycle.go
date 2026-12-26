@@ -12,8 +12,8 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 )
 
-// A reservation's life after the hold (§6.2–6.5). Every state change is a
-// conditional UPDATE on the expected status (§16.7) that returns the new row:
+// A reservation's life after the hold. Every state change is a
+// conditional UPDATE on the expected status that returns the new row:
 // no row means another writer moved it first, and the caller re-reads.
 
 // queryReservation runs a statement that returns one reservation row. ok is
@@ -50,7 +50,7 @@ func (s *Store) SetPaymentOrder(ctx context.Context, id uuid.UUID, provider, ord
 	return s.Reservation(ctx, id)
 }
 
-// markPaidSQL is PENDING → PAID (§6.2).
+// markPaidSQL is PENDING → PAID.
 const markPaidSQL = `
 UPDATE reservations
    SET status = 'PAID', payment_id = $2, paid_at = now(), updated_at = now()
@@ -63,7 +63,7 @@ func (t *Tx) MarkPaid(ctx context.Context, id uuid.UUID, paymentID string) (doma
 	return queryReservation(ctx, t.tx, "mark paid", markPaidSQL, id, paymentID)
 }
 
-// rejectSQL is PENDING → REJECTED after a failed payment (§6.2).
+// rejectSQL is PENDING → REJECTED after a failed payment.
 const rejectSQL = `
 UPDATE reservations
    SET status = 'REJECTED', cancel_reason = 'payment_failed', canceled_at = now(), updated_at = now()
@@ -76,7 +76,7 @@ func (t *Tx) Reject(ctx context.Context, id uuid.UUID) (domain.Reservation, bool
 	return queryReservation(ctx, t.tx, "reject", rejectSQL, id)
 }
 
-// cancelSQL is PENDING or PAID → CANCELED (§6.3, §6.5). A refund owed is
+// cancelSQL is PENDING or PAID → CANCELED. A refund owed is
 // first tried inline after the commit, so the job's first try waits a minute
 // (refund_next_at) rather than racing it. status is compared as text so the
 // caller passes a plain string.
@@ -97,7 +97,7 @@ func (t *Tx) Cancel(ctx context.Context, id uuid.UUID, from domain.ReservationSt
 }
 
 // recordLatePaymentSQL records a payment that was captured after the
-// reservation stopped being PENDING (N4): the whole amount is owed back. It
+// reservation stopped being PENDING: the whole amount is owed back. It
 // matches only a reservation with no payment yet, so a payment is recorded
 // once.
 const recordLatePaymentSQL = `
@@ -114,7 +114,7 @@ func (t *Tx) RecordLatePayment(ctx context.Context, id uuid.UUID, paymentID stri
 	return queryReservation(ctx, t.tx, "record late payment", recordLatePaymentSQL, id, paymentID)
 }
 
-// markRefundedSQL records the provider's refund (§6.3, N4, N5).
+// markRefundedSQL records the provider's refund.
 const markRefundedSQL = `
 UPDATE reservations
    SET status = 'REFUNDED', refund_id = $2, refunded_at = now(), refund_next_at = NULL, updated_at = now()
@@ -129,7 +129,7 @@ func (t *Tx) MarkRefunded(ctx context.Context, id uuid.UUID, refundID string) (d
 
 // claimExpiredSQL takes the oldest unpaid hold past $1 (hold_expires_at +
 // HOLD_GRACE before now), skipping rows another expiry run or a payment has
-// locked (§6.5). Uses reservations_expiring.
+// locked. Uses reservations_expiring.
 const claimExpiredSQL = `
 SELECT ` + reservationColumns + `
   FROM reservations
@@ -144,8 +144,8 @@ func (t *Tx) ClaimExpired(ctx context.Context, before time.Time) (domain.Reserva
 	return queryReservation(ctx, t.tx, "claim expired", claimExpiredSQL, before)
 }
 
-// releaseSlotsSQL gives a reservation's rooms back (§6.4). The CTE locks the
-// nights in date order, the global lock order (§5.3); the version bump makes a
+// releaseSlotsSQL gives a reservation's rooms back. The CTE locks the
+// nights in date order, the global lock order; the version bump makes a
 // booker that read the old row conflict and retry.
 const releaseSlotsSQL = `
 WITH n AS (
@@ -172,7 +172,7 @@ func (t *Tx) ReleaseSlots(ctx context.Context, rt int64, from, to domain.Date, r
 }
 
 // claimDueRefundsSQL takes up to $2 reservations whose refund is owed and due
-// at $1, and pushes each one's next try out: 1m, 2m, 4m … capped at 1h (N5).
+// at $1, and pushes each one's next try out: 1m, 2m, 4m … capped at 1h.
 // Uses reservations_refund_due. SKIP LOCKED lets a second API process run the
 // job too.
 const claimDueRefundsSQL = `

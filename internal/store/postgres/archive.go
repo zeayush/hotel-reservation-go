@@ -8,14 +8,14 @@ import (
 )
 
 // archiveReservationsSQL moves up to $2 finished reservations whose stay ended
-// before $1 to reservations_archive (F23), oldest first. Uses
+// before $1 to reservations_archive, oldest first. Uses
 // reservations_finished; SKIP LOCKED makes a second API process safe.
 //
 // What stays:
 //   - PENDING and PAID: the invariant check counts them against their nights'
 //     total_reserved, which is never reset;
-//   - a refund still owed: the refunds job needs the row (N5);
-//   - a message still queued: the reminders job re-reads the reservation (N7).
+//   - a refund still owed: the refunds job needs the row;
+//   - a message still queued: the reminders job re-reads the reservation.
 //
 // Sent messages go with their reservation, and an ended waitlist entry keeps
 // everything but the link to it. The foreign keys are checked once the whole

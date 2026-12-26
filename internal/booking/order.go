@@ -12,7 +12,7 @@ import (
 )
 
 // ensureOrder creates the provider order of an unpaid hold that has none
-// (§6.1 step 7) and returns the reservation as stored. A failure is logged and
+// and returns the reservation as stored. A failure is logged and
 // the reservation returned without an order: the hold stands, and the client
 // retries with POST …/payment-order.
 func (s *Service) ensureOrder(ctx context.Context, r domain.Reservation) domain.Reservation {
@@ -59,7 +59,7 @@ func (s *Service) createOrder(ctx context.Context, r domain.Reservation) (domain
 	}
 	if got.Status != domain.StatusPending && got.PaymentOrderID == "" {
 		// It expired or was canceled while we asked. The order is harmless:
-		// a payment against it is refunded as a late payment (N4).
+		// a payment against it is refunded as a late payment.
 		return got, fmt.Errorf("reservation %s became %s: %w", r.ID, got.Status, domain.ErrInvalidState)
 	}
 	return got, nil

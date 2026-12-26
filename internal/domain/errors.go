@@ -6,7 +6,7 @@ import (
 )
 
 // Sentinel errors that callers branch on with errors.Is. httpapi/errors.go maps
-// each to one HTTP status (IMPLEMENTATION_PLAN.md §10).
+// each to one HTTP status.
 var (
 	ErrNotFound                = errors.New("not found")
 	ErrForbidden               = errors.New("forbidden")

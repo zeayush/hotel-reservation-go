@@ -19,7 +19,7 @@ status, amount_paise, currency, hold_expires_at, payment_provider, payment_order
 paid_at, canceled_at, cancel_reason, refund_paise, refund_id, refunded_at,
 idempotency_key, request_hash, source, waitlist_entry_id, created_at, updated_at`
 
-// insertReservationSQL is the FIRST write of the hold transaction (N2). If
+// insertReservationSQL is the FIRST write of the hold transaction. If
 // another transaction holds an uncommitted row with the same key, this blocks
 // until it ends; if that one committed, DO NOTHING returns no row and the
 // caller replays it. hold_expires_at comes from the database's now(), the same

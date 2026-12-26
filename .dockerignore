@@ -1,6 +1,5 @@
 .git
 .github
-docs
 **/*_test.go
 **/testdata
 .env

@@ -14,7 +14,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 )
 
-// The stress tests (§12, F26). Each runs twice: with the lock on real Redis,
+// The stress tests. Each runs twice: with the lock on real Redis,
 // and with Redis down (the optimistic fallback). Goroutines are released by
 // one barrier, and every test ends with the invariant check, read from
 // scripts/invariant_check.sql.
@@ -121,7 +121,7 @@ func TestConcurrency_NRooms(t *testing.T) {
 	})
 }
 
-// Overbooking (F6): 500 goroutines, inventory 10 at 10% → exactly 11 holds.
+// Overbooking: 500 goroutines, inventory 10 at 10% → exactly 11 holds.
 func TestConcurrency_Overbooking(t *testing.T) {
 	forEachSetup(t, func(t *testing.T, s setup) {
 		e := newEnv(t, 10, append([]envOption{withOverbooking(10)}, s.opts...)...)
@@ -161,7 +161,7 @@ func TestConcurrency_OverlappingStays(t *testing.T) {
 	})
 }
 
-// Idempotent retry (N2): 50 concurrent requests with one key and one body →
+// Idempotent retry: 50 concurrent requests with one key and one body →
 // one reservation, and all 50 responses carry its ID. Inventory is 1, so a
 // duplicate that ran the inventory check would answer SOLD_OUT instead.
 func TestConcurrency_IdempotentRetry(t *testing.T) {
@@ -179,13 +179,13 @@ func TestConcurrency_IdempotentRetry(t *testing.T) {
 	})
 }
 
-// mixDuration is how long the book / cancel / expire mix runs (§12: 10s).
+// mixDuration is how long the book / cancel / expire mix runs (10s).
 const mixDuration = 10 * time.Second
 
 // Book / cancel / expire mix: for 10s, workers hold rooms and then cancel,
 // pay, fail to pay, pay and cancel, or walk away, while the expiry job runs
-// every 20ms against 1-second holds. Payments race expiries (late payments,
-// N4) and cancels race both. Afterwards every counter matches its
+// every 20ms against 1-second holds. Payments race expiries (late payments)
+// and cancels race both. Afterwards every counter matches its
 // reservations, nothing is over capacity, and every late payment is refunded.
 func TestConcurrency_BookCancelExpireMix(t *testing.T) {
 	forEachSetup(t, func(t *testing.T, s setup) {

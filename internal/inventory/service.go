@@ -21,12 +21,12 @@ const (
 	MaxSlotRange = 731
 	// MaxInventory is the most rooms of one type on one night.
 	MaxInventory = 10_000
-	// DefaultWindowDays is the book's two years of bookable dates (F3).
+	// DefaultWindowDays is the book's two years of bookable dates.
 	DefaultWindowDays = 730
 )
 
 // GrowFunc is told when a patch added rooms to the nights [from, to) of room
-// type rt: the waitlist promoter (§6.6). It runs after the change is
+// type rt: the waitlist promoter. It runs after the change is
 // committed and reports its own errors.
 type GrowFunc func(ctx context.Context, rt int64, from, to domain.Date)
 
@@ -36,7 +36,7 @@ type Option func(*Service)
 // WithOnGrow sets the GrowFunc PatchSlot calls when a slot grows.
 func WithOnGrow(fn GrowFunc) Option { return func(s *Service) { s.onGrow = fn } }
 
-// WithCache makes Availability read slot counts from c first (§8). Cache
+// WithCache makes Availability read slot counts from c first. Cache
 // errors are logged to log and answered from Postgres.
 func WithCache(c SlotCache, log *slog.Logger) Option {
 	return func(s *Service) { s.cache, s.log = c, log }
@@ -78,7 +78,7 @@ type SlotsResult struct {
 }
 
 // CreateSlots creates or resizes the slots of room type rt for every night from
-// first to last, inclusive (F4). Each slot takes the hotel's overbooking. A
+// first to last, inclusive. Each slot takes the hotel's overbooking. A
 // missing or deleted room type is domain.ErrNotFound.
 func (s *Service) CreateSlots(ctx context.Context, rt int64, first, last domain.Date, total int) (SlotsResult, error) {
 	if first.IsZero() || last.IsZero() {
@@ -141,7 +141,7 @@ func (s *Service) PatchSlot(ctx context.Context, rt int64, night domain.Date, to
 }
 
 // FillWindow creates the slots each hotel is missing for the next windowDays
-// nights (F3), sized to the room type's available rooms, and returns how many
+// nights, sized to the room type's available rooms, and returns how many
 // it created. Existing slots are left alone. It is the inventory window job.
 func (s *Service) FillWindow(ctx context.Context) (int64, error) {
 	n, err := s.store.FillWindow(ctx, s.clock.Now(), s.windowDays)
@@ -170,7 +170,7 @@ type RoomTypeAvailability struct {
 	// Bookable reports whether Available covers the requested rooms.
 	Bookable bool
 	// TotalPricePaise is the stay's price for the requested rooms: the sum of
-	// the nightly prices, times the rooms (F7).
+	// the nightly prices, times the rooms.
 	TotalPricePaise int64
 	Nights          []NightAvailability
 }
@@ -211,7 +211,7 @@ func (s *Service) Availability(ctx context.Context, hotelID int64, checkIn, chec
 }
 
 // slots reads the stay's slot counts: from the cache if every night is there,
-// else from Postgres, filling the cache. The cache can lag (§8): the hold
+// else from Postgres, filling the cache. The cache can lag: the hold
 // path checks Postgres again.
 func (s *Service) slots(ctx context.Context, hotelID int64, types []domain.RoomType, checkIn, checkOut domain.Date) ([]domain.Slot, error) {
 	if s.cache == nil {

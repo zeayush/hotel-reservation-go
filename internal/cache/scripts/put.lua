@@ -1,5 +1,5 @@
 -- put.lua: write one slot's counts, only if its version is newer than the
--- cached one (IMPLEMENTATION_PLAN.md §8). A stale or replayed CDC event, or a
+-- cached one. A stale or replayed CDC event, or a
 -- fill that read Postgres before the latest change, can't go backwards.
 --
 -- KEYS[1]  inv:{<hotel_id>}_<room_type_id>_<date>

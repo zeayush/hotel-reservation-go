@@ -12,7 +12,7 @@ import (
 func TestMain(m *testing.M) { pgtest.Main(m) }
 
 // The Down section is run once here, so it isn't dead code the day someone
-// needs it (IMPLEMENTATION_PLAN.md, migrations entry).
+// needs it (migrations entry).
 func TestDownThenUp(t *testing.T) {
 	pool := pgtest.New(t) // already migrated (cloned from the template)
 	db := stdlib.OpenDBFromPool(pool)

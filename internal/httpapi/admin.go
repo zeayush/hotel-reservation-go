@@ -7,7 +7,7 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/domain"
 )
 
-// Admin routes for rates (F7) and slots (F4). All sit behind requireAdmin.
+// Admin routes for rates and slots. All sit behind requireAdmin.
 // Ranges are inclusive: {from, to} covers every night from from to to.
 
 type setRatesRequest struct {

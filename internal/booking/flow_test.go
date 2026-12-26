@@ -9,8 +9,8 @@ import (
 	"github.com/zeayush/hotel-reservation-go/internal/payment"
 )
 
-// The payment, cancel and refund flows of §12, on the fake provider and real
-// Postgres. The notification assertions arrive with notify (Day 6).
+// The payment, cancel and refund flows, on the fake provider and real
+// Postgres.
 
 const tieredPolicy = `{"name":"tiered","params":{"tiers":[
 	{"min_hours":168,"percent":100},{"min_hours":48,"percent":50},{"min_hours":0,"percent":0}]}}`
@@ -33,7 +33,7 @@ func TestHold_CreatesThePaymentOrder(t *testing.T) {
 	}
 }
 
-// §17: provider order creation fails after the hold: 201 anyway, then retry.
+// Provider order creation fails after the hold: 201 anyway, then retry.
 func TestHold_OrderFailureStillHolds(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, 1)
@@ -142,7 +142,7 @@ func TestPay_UnsettledPaymentIsInProgress(t *testing.T) {
 	}
 }
 
-// N1.
+// An unpaid hold past its grace is canceled and its room freed.
 func TestExpire_UnpaidHoldIsCanceled(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, 1, withClock())
@@ -170,7 +170,7 @@ func TestExpire_UnpaidHoldIsCanceled(t *testing.T) {
 	e.wantNoViolations(t)
 }
 
-// §17: a payment inside the grace period is accepted.
+// A payment inside the grace period is accepted.
 func TestPay_InsideTheGraceIsAccepted(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, 1, withClock())
@@ -185,7 +185,7 @@ func TestPay_InsideTheGraceIsAccepted(t *testing.T) {
 	}
 }
 
-// N4.
+// The hold is gone, so the guest gets all their money back.
 func TestPay_AfterExpiryIsRefundedInFull(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, 1, withClock())
@@ -250,7 +250,7 @@ func TestCancel_AnotherGuestsReservationIsNotFound(t *testing.T) {
 	wantReserved(t, e, 1, 1, 1)
 }
 
-// F17: 3 days before check-in, the tiered policy refunds 50%.
+// 3 days before check-in, the tiered policy refunds 50%.
 func TestCancel_TieredThreeDaysBeforeRefundsHalf(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, 1, withClock(), withPolicy(tieredPolicy))
@@ -299,7 +299,7 @@ func TestCancel_AfterCheckinIsNotAllowed(t *testing.T) {
 	wantReserved(t, e, 1, 1, 1)
 }
 
-// N5: the refund call fails; the reservation stays CANCELED with the refund
+// The refund call fails; the reservation stays CANCELED with the refund
 // owed, and the job lands it later with the same idempotency key.
 func TestCancel_RefundProviderDownIsRetriedByTheJob(t *testing.T) {
 	t.Parallel()
@@ -353,7 +353,7 @@ func TestCancel_AgainRetriesAnOwedRefund(t *testing.T) {
 	wantReserved(t, e, 0, 0, 0)
 }
 
-// F18: staff cancel ignores the policy and refunds in full.
+// Staff cancel ignores the policy and refunds in full.
 func TestStaffCancel_RefundsInFull(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, 1, withPolicy(`{"name":"none"}`))
@@ -368,7 +368,7 @@ func TestStaffCancel_RefundsInFull(t *testing.T) {
 		domain.KindCheckinReminder, domain.KindBookingCancelled, domain.KindRefundProcessed)
 }
 
-// §17: a cancel racing a payment. Conditional updates: one wins, the other
+// A cancel racing a payment. Conditional updates: one wins, the other
 // re-reads, and the room is released exactly once.
 func TestCancel_RacesPayment(t *testing.T) {
 	t.Parallel()

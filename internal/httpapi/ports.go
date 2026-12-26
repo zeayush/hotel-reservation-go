@@ -64,8 +64,8 @@ type Waitlist interface {
 	Leave(ctx context.Context, guestID string, id uuid.UUID) (domain.WaitlistEntry, error)
 }
 
-// FakeCheckoutFunc pays a fake-provider order and returns the payment's ID
-// (§6.2). It is (*payment.Fake).Checkout.
+// FakeCheckoutFunc pays a fake-provider order and returns the payment's ID.
+// It is (*payment.Fake).Checkout.
 type FakeCheckoutFunc func(ctx context.Context, orderID, outcome string) (string, error)
 
 // PingFunc checks one dependency for /readyz.

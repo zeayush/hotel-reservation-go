@@ -56,7 +56,7 @@ func TestHold_CreatesHoldAndReplays(t *testing.T) {
 	}
 }
 
-// F7: the stay is priced night by night, and the price is fixed at hold time.
+// The stay is priced night by night, and the price is fixed at hold time.
 func TestHold_PricesEachNight(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, 5)
@@ -85,7 +85,7 @@ func TestHold_PricesEachNight(t *testing.T) {
 	}
 }
 
-// F6: 10 rooms at 10% take 11 holds, and the 12th is SOLD_OUT.
+// 10 rooms at 10% take 11 holds, and the 12th is SOLD_OUT.
 func TestHold_Overbooking(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, 10, withOverbooking(10))
@@ -102,7 +102,7 @@ func TestHold_Overbooking(t *testing.T) {
 	e.wantNoViolations(t)
 }
 
-// N2: inventory 1; requests with one key start together. All must get the
+// Inventory 1; requests with one key start together. All must get the
 // same reservation: one created, the rest replayed. A duplicate that ran the
 // inventory check would answer SOLD_OUT for the guest's own room.
 func TestHold_DuplicateKeyWaitsForOriginal(t *testing.T) {
@@ -216,7 +216,7 @@ func TestHold_SoldOutAndNotBookable(t *testing.T) {
 	}
 }
 
-// F8: a deleted room type can't be held.
+// A deleted room type can't be held.
 func TestHold_DeletedRoomTypeIsNotFound(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, 1)
@@ -310,7 +310,7 @@ func TestHold_WaitlistOfferMarksTheEntryOffered(t *testing.T) {
 	if got.Status != domain.WaitlistOffered || got.OfferedReservationID != r.ID {
 		t.Errorf("entry = %+v, want OFFERED with the hold", got)
 	}
-	// waitlist_offer in place of booking_held (§6.6); the 30m offer gets the
+	// waitlist_offer in place of booking_held; the 30m offer gets the
 	// payment reminder too.
 	wantKinds(t, e, r.ID, domain.KindWaitlistOffer, domain.KindHoldExpiring)
 }
@@ -324,7 +324,7 @@ func TestHold_WaitlistEntryNotWaitingLeavesNoRow(t *testing.T) {
 	}
 	_, err := e.svc.Hold(t.Context(), e.offerRequest(w))
 	if !errors.Is(err, domain.ErrWaitlistEntryNotWaiting) {
-		t.Errorf("err = %v, want ErrWaitlistEntryNotWaiting (N6)", err)
+		t.Errorf("err = %v, want ErrWaitlistEntryNotWaiting", err)
 	}
 	if c := e.reservationCount(t); c != 0 {
 		t.Errorf("%d reservation rows, want 0", c)

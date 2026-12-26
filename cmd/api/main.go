@@ -2,7 +2,7 @@
 //
 //	api                     serve HTTP (HTTP_ADDR) and run the background jobs
 //	api migrate up|down|status   on every shard (SHARD_URLS)
-//	api shards init         set up every shard's id sequences (§9)
+//	api shards init         set up every shard's id sequences
 //	api healthcheck         GET /healthz on this host; exit 0 if 200 (distroless
 //	                        has no curl, so compose healthchecks run this)
 package main
@@ -99,7 +99,7 @@ func runMain(args []string) int {
 	return exitOK
 }
 
-// Job intervals (§7).
+// Job intervals.
 const (
 	expiryEvery          = 15 * time.Second
 	refundsEvery         = time.Minute
@@ -145,7 +145,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 
 	clk := clock.Real{}
-	// The fake is the only provider (§6.2): in memory, lost on restart.
+	// The fake is the only provider: in memory, lost on restart.
 	payments := payment.NewFake()
 	policies := refund.DefaultRegistry()
 	common := sharded.Common{
@@ -204,8 +204,8 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		RequestTimeout: cfg.RequestTimeout,
 	})
 
-	// The background jobs (§7) live as long as the server, one of each per
-	// shard (§9). They stop when it has drained, so nothing they do races the
+	// The background jobs live as long as the server, one of each per
+	// shard. They stop when it has drained, so nothing they do races the
 	// shutdown of the pools.
 	jobCtx, stopJobs := context.WithCancel(context.WithoutCancel(ctx))
 	var jobs sync.WaitGroup
@@ -227,7 +227,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	return srv.Run(ctx, cfg.HTTPAddr, cfg.ShutdownDrain)
 }
 
-// startJobs runs shard sh's jobs (§7). With one shard the names are plain.
+// startJobs runs shard sh's jobs. With one shard the names are plain.
 func startJobs(ctx context.Context, jobs *sync.WaitGroup, sh *sharded.Shard, n int, cfg config.Config, log *slog.Logger) {
 	log = log.With(slog.Int("shard", sh.Index))
 	every := func(name string, interval time.Duration, fn func(context.Context) error) {
@@ -340,7 +340,7 @@ func openPool(ctx context.Context, url config.Secret, c config.PGConfig, withSta
 	return pool, nil
 }
 
-// openRedis builds the client with §5.2's short timeouts (200ms dial, 100ms
+// openRedis builds the client with short timeouts (200ms dial, 100ms
 // read), so a dead Redis sends bookings to the optimistic fallback quickly
 // instead of hanging them. An unreachable Redis at start is a warning, not an
 // error: the API serves degraded and go-redis reconnects on its own.
@@ -363,7 +363,7 @@ func openRedis(ctx context.Context, c config.RedisConfig, log *slog.Logger) (*re
 	return rdb, nil
 }
 
-// migrate runs cmd on every shard (§9), in shard order.
+// migrate runs cmd on every shard, in shard order.
 func migrate(ctx context.Context, cfg config.Config, log *slog.Logger, cmd string) error {
 	for k, url := range cfg.PG.Shards {
 		if err := migrateShard(ctx, url, cfg.PG, log.With(slog.Int("shard", k)), cmd); err != nil {
@@ -415,7 +415,7 @@ func migrateShard(ctx context.Context, url config.Secret, c config.PGConfig, log
 	return nil
 }
 
-// shardsInit sets up every shard's id sequences (§9): on shard k of N they
+// shardsInit sets up every shard's id sequences: on shard k of N they
 // yield only ids with id % N = k. Run it after migrate up; it is idempotent.
 func shardsInit(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	n := len(cfg.PG.Shards)
