@@ -36,6 +36,9 @@ type Store interface {
 	// ClaimDueRefunds returns reservations whose refund is owed and due at
 	// now, after scheduling each one's next try (N5).
 	ClaimDueRefunds(ctx context.Context, now time.Time, limit int) ([]domain.Reservation, error)
+	// ArchiveReservations moves finished reservations that checked out before
+	// before to the archive, at most limit of them, and returns how many (F23).
+	ArchiveReservations(ctx context.Context, before domain.Date, limit int) (int, error)
 }
 
 // Tx is what booking does inside a transaction, in the global lock order:

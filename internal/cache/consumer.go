@@ -262,7 +262,7 @@ func parseEvent(values map[string]any) (change, error) {
 		}
 		// With the default replica identity, before has only the primary key
 		// (room_type_id, stay_date), not hotel_id, so the key can't be named.
-		// Deletes are only the archive's old nights: CACHE_TTL ends them.
+		// Nothing here deletes slots; a manual delete ends with CACHE_TTL.
 		if e.Before.HotelID == 0 {
 			return change{op: opNone}, nil
 		}

@@ -26,7 +26,8 @@ func TestLoad_Defaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.HTTPAddr != ":8081" || c.LogFormat != "json" || c.LogLevel != slog.LevelInfo || c.InventoryWindowDays != 730 {
+	if c.HTTPAddr != ":8081" || c.LogFormat != "json" || c.LogLevel != slog.LevelInfo || c.InventoryWindowDays != 730 ||
+		c.ArchiveAfter != 365*24*time.Hour {
 		t.Errorf("core defaults: %+v", c)
 	}
 	if c.RequestTimeout != 10*time.Second || c.PG.MaxConns != 20 || c.DevEndpoints {
@@ -85,6 +86,7 @@ func TestLoad_Booking(t *testing.T) {
 		{"no retries", map[string]string{"OPTIMISTIC_MAX_RETRIES": "0"}, "OPTIMISTIC_MAX_RETRIES"},
 		{"negative wait", map[string]string{"LOCK_WAIT": "-1s"}, "LOCK_WAIT"},
 		{"no window", map[string]string{"INVENTORY_WINDOW_DAYS": "0"}, "INVENTORY_WINDOW_DAYS"},
+		{"archive too soon", map[string]string{"ARCHIVE_AFTER": "1h"}, "ARCHIVE_AFTER"},
 		{"short window", map[string]string{"INVENTORY_WINDOW_DAYS": "30"}, ""},
 	}
 	for _, tt := range tests {

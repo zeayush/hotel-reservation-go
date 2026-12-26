@@ -39,6 +39,7 @@ type Config struct {
 	HoldTTL              time.Duration // HOLD_TTL
 	HoldGrace            time.Duration // HOLD_GRACE: how long past its hold an unpaid reservation survives
 	OptimisticMaxRetries int           // OPTIMISTIC_MAX_RETRIES
+	ArchiveAfter         time.Duration // ARCHIVE_AFTER: how long after the stay a finished reservation is archived
 
 	PublicURL           string        // PUBLIC_URL: base of the pay and offer links
 	CheckinReminderLead time.Duration // CHECKIN_REMINDER_LEAD
@@ -53,6 +54,7 @@ func DefaultConfig() Config {
 		HoldTTL:              10 * time.Minute,
 		HoldGrace:            time.Minute,
 		OptimisticMaxRetries: 5,
+		ArchiveAfter:         365 * 24 * time.Hour,
 		PublicURL:            "http://localhost:8081",
 		CheckinReminderLead:  24 * time.Hour,
 		HoldReminderLead:     2 * time.Minute,
@@ -107,7 +109,8 @@ func New(d Deps) *Service {
 	switch {
 	case d.Store == nil || d.Locker == nil || d.Payments == nil || d.Policies == nil:
 		panic("booking.New: missing dependency")
-	case d.Config.LockTTL <= 0 || d.Config.HoldTTL <= 0 || d.Config.HoldGrace < 0 || d.Config.OptimisticMaxRetries < 1:
+	case d.Config.LockTTL <= 0 || d.Config.HoldTTL <= 0 || d.Config.HoldGrace < 0 || d.Config.OptimisticMaxRetries < 1 ||
+		d.Config.ArchiveAfter <= 0:
 		panic("booking.New: invalid config; start from DefaultConfig")
 	}
 	if d.Clock == nil {

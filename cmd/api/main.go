@@ -106,6 +106,7 @@ const (
 	inventoryWindowEvery = time.Hour
 	remindersEvery       = 5 * time.Second
 	waitlistEvery        = time.Minute
+	archiveEvery         = 24 * time.Hour
 )
 
 func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
@@ -160,6 +161,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			HoldTTL:              cfg.Booking.HoldTTL,
 			HoldGrace:            cfg.Booking.HoldGrace,
 			OptimisticMaxRetries: cfg.Booking.OptimisticMaxRetries,
+			ArchiveAfter:         cfg.ArchiveAfter,
 			PublicURL:            cfg.Notify.PublicURL,
 			CheckinReminderLead:  cfg.Notify.CheckinReminderLead,
 			HoldReminderLead:     cfg.Notify.HoldReminderLead,
@@ -264,6 +266,13 @@ func startJobs(ctx context.Context, jobs *sync.WaitGroup, sh *sharded.Shard, n i
 		n, err := sh.Waitlist.PromoteAll(ctx)
 		if n > 0 {
 			log.Info("waitlist offers made", slog.Int("count", n))
+		}
+		return err
+	})
+	every("archive", archiveEvery, func(ctx context.Context) error {
+		n, err := sh.Booking.ArchiveFinished(ctx)
+		if n > 0 {
+			log.Info("reservations archived", slog.Int("count", n))
 		}
 		return err
 	})

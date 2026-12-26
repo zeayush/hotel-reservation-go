@@ -267,6 +267,8 @@ CREATE INDEX reservations_refund_due ON reservations (refund_next_at)
 CREATE INDEX reservations_guest      ON reservations (guest_id, created_at DESC);
 CREATE INDEX reservations_room_dates ON reservations (room_type_id, check_in, check_out)
   WHERE status IN ('PENDING','PAID');
+CREATE INDEX reservations_finished   ON reservations (check_out)
+  WHERE status IN ('REJECTED','CANCELED','REFUNDED');                              -- F23
 
 CREATE TYPE waitlist_status AS ENUM ('WAITING','OFFERED','FULFILLED','EXPIRED','CANCELED');
 CREATE TABLE waitlist_entries (                     -- F19
@@ -291,6 +293,8 @@ CREATE TABLE waitlist_entries (                     -- F19
 CREATE UNIQUE INDEX waitlist_active ON waitlist_entries (guest_id, room_type_id, check_in, check_out)
   WHERE status IN ('WAITING','OFFERED');
 CREATE INDEX waitlist_fifo ON waitlist_entries (room_type_id, created_at) WHERE status = 'WAITING';
+CREATE INDEX waitlist_offered ON waitlist_entries (offered_reservation_id)
+  WHERE offered_reservation_id IS NOT NULL;                                        -- F23, the foreign key's check
 ALTER TABLE reservations ADD FOREIGN KEY (waitlist_entry_id) REFERENCES waitlist_entries(id);
 
 -- F20, N7, N8: queued and scheduled notifications.
@@ -517,7 +521,7 @@ The jobs run inside the API process, each a `run.Every` loop owned by the server
 | reminders | 5s | Sends due `notifications` rows (F20) |
 | waitlist | 1m | Promotion pass for room types with WAITING entries and free capacity |
 | inventory window | 1h | Fills slots up to `today + INVENTORY_WINDOW_DAYS` (730, the book's 2 years) for each room type with available rooms; `ON CONFLICT DO NOTHING` (F3) |
-| archive | 24h | Moves reservations that finished more than `ARCHIVE_AFTER` (365 days) ago and are not PENDING or PAID to `reservations_archive` (F23) |
+| archive | 24h | Moves reservations that finished more than `ARCHIVE_AFTER` (365 days) ago and are not PENDING or PAID to `reservations_archive` (F23). It skips one with a refund still owed (N5) or a message still queued (N7). Sent messages are deleted with their reservation. PAID stays are kept: the invariant check counts them |
 | CDC consumer | continuous | §8 |
 
 **Reminders (F20, N7, N8), `internal/reminders` + `internal/notify`.**

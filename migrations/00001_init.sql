@@ -125,6 +125,8 @@ CREATE INDEX reservations_refund_due ON reservations (refund_next_at)
 CREATE INDEX reservations_guest      ON reservations (guest_id, created_at DESC);
 CREATE INDEX reservations_room_dates ON reservations (room_type_id, check_in, check_out)
   WHERE status IN ('PENDING','PAID');                -- invariant check
+CREATE INDEX reservations_finished   ON reservations (check_out)
+  WHERE status IN ('REJECTED','CANCELED','REFUNDED');  -- the archive job
 
 CREATE TYPE waitlist_status AS ENUM ('WAITING','OFFERED','FULFILLED','EXPIRED','CANCELED');
 
@@ -151,6 +153,9 @@ CREATE TABLE waitlist_entries (
 CREATE UNIQUE INDEX waitlist_active ON waitlist_entries (guest_id, room_type_id, check_in, check_out)
   WHERE status IN ('WAITING','OFFERED');
 CREATE INDEX waitlist_fifo ON waitlist_entries (room_type_id, created_at) WHERE status = 'WAITING';
+-- The foreign key's check when the archive job deletes a reservation.
+CREATE INDEX waitlist_offered ON waitlist_entries (offered_reservation_id)
+  WHERE offered_reservation_id IS NOT NULL;
 
 ALTER TABLE reservations
   ADD CONSTRAINT reservations_waitlist_entry_fk

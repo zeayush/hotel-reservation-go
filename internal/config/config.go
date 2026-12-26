@@ -56,6 +56,9 @@ type Config struct {
 	// InventoryWindowDays is how many nights ahead the window job keeps slots
 	// for (F3; the book's two years).
 	InventoryWindowDays int
+	// ArchiveAfter is how long after its stay a finished reservation moves to
+	// the archive table (F23).
+	ArchiveAfter time.Duration
 
 	PG       PGConfig
 	Redis    RedisConfig
@@ -138,6 +141,7 @@ func Load(getenv func(string) string) (Config, error) {
 		AdminAPIKey:         r.requiredSecret("ADMIN_API_KEY"),
 		DevEndpoints:        r.bool("ENABLE_DEV_ENDPOINTS", false),
 		InventoryWindowDays: r.int("INVENTORY_WINDOW_DAYS", 730),
+		ArchiveAfter:        r.dur("ARCHIVE_AFTER", 365*24*time.Hour),
 		PG: PGConfig{
 			URL:              r.requiredSecret("DATABASE_URL"),
 			MaxConns:         int32(r.int("DB_MAX_CONNS", 20)), //nolint:gosec // range-checked below
@@ -200,6 +204,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if n := c.InventoryWindowDays; n < 1 || n > 3650 {
 		r.fail("INVENTORY_WINDOW_DAYS", "want 1..3650, got %d", n)
+	}
+	if d := c.ArchiveAfter; d < 48*time.Hour {
+		r.fail("ARCHIVE_AFTER", "want at least 48h, got %s", d)
 	}
 	validateBooking(r, c.Booking)
 	if t := c.Waitlist.OfferTTL; t < time.Minute || t > 24*time.Hour {

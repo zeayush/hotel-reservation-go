@@ -20,6 +20,10 @@ const (
 	refundBatch = 50
 )
 
+// archiveBatch is how many reservations one archive statement moves; a run
+// repeats it until none are left.
+const archiveBatch = 500
+
 // ExpireHolds is the expiry job (§6.5, N1): every PENDING reservation unpaid
 // past hold_expires_at + HOLD_GRACE becomes CANCELED (payment_timeout) and its
 // rooms are released. One reservation per transaction, claimed with SKIP
