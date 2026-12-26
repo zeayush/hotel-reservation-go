@@ -116,7 +116,7 @@ func TestFakeCheckoutMountedOnlyWhenSet(t *testing.T) {
 
 	srv := New(Deps{
 		Log: slog.New(slog.DiscardHandler), Catalog: h.catalog, Rates: h.rates, Inventory: h.inv, Booking: h.booking,
-		Waitlist: h.waitlist,
+		Waitlist:     h.waitlist,
 		PingPostgres: func(context.Context) error { return nil }, AdminKey: testAdminKey,
 		FakeCheckout: func(_ context.Context, orderID, outcome string) (string, error) {
 			if orderID != "order_fake_1" || outcome != "captured" {

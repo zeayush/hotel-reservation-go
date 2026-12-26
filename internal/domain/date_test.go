@@ -31,7 +31,7 @@ func TestDateOf_HotelTimezoneDecidesToday(t *testing.T) {
 
 func TestNights(t *testing.T) {
 	t.Parallel()
-	d := func(y int, m time.Month, day int) Date { return NewDate(y, m, day) }
+	d := NewDate
 	tests := []struct {
 		name         string
 		checkIn, out Date

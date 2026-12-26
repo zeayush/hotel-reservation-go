@@ -76,12 +76,15 @@ linters:
               desc: only notify/http.go uses the SDK (F20)
 
   exclusions:
+    # Unchecked Close, Flush and Fprintf errors.
+    presets:
+      - std-error-handling
     rules:
       # cmd/* is the one place allowed to read the process environment.
       - path: ^cmd/
         linters: [forbidigo]
       - path: _test\.go
-        linters: [gosec, unparam]
+        linters: [gosec, unparam, contextcheck]
 
 formatters:
   enable:

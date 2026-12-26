@@ -62,7 +62,9 @@ func TestEvery_ErrorsAndPanicsAreLoggedNotFatal(t *testing.T) {
 		time.Sleep(3500 * time.Millisecond)
 		synctest.Wait()
 		cancel()
-		<-done
+		if err := <-done; err != nil {
+			t.Errorf("Every = %v, want nil after a cancel", err)
+		}
 		out := buf.String()
 		if got := strings.Count(out, "job run failed"); got != 2 {
 			t.Errorf("logged %d failures, want 2:\n%s", got, out)

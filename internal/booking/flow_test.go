@@ -394,7 +394,7 @@ func TestCancel_RacesPayment(t *testing.T) {
 			// payment that loses is refunded as a late payment.
 			t.Errorf("both finished and the reservation is still PAID")
 		case domain.StatusCanceled, domain.StatusRefunded:
-		default:
+		case domain.StatusPending, domain.StatusRejected:
 			t.Errorf("status = %s", got.Status)
 		}
 		wantReserved(t, e, 0, 0, 0)

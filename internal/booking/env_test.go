@@ -391,12 +391,3 @@ func (e *env) offerRequest(w domain.WaitlistEntry) HoldRequest {
 	r.HoldTTL = 30 * time.Minute
 	return r
 }
-
-func (e *env) entryStatus(t *testing.T, id uuid.UUID) domain.WaitlistStatus {
-	t.Helper()
-	w, err := e.pg.WaitlistEntry(t.Context(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return w.Status
-}

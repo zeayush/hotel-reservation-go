@@ -92,8 +92,10 @@ const bookBody = `{"room_type_id":42,"check_in":"2026-12-24","check_out":"2026-1
  "guest":{"name":"Test Guest","email":"guest@example.com","phone":"+919999999999"}}`
 
 func bookCall(key string) call {
-	return call{method: "POST", path: "/v1/reservations", body: bookBody,
-		header: map[string]string{"X-User-ID": "u_123", "Idempotency-Key": key}}
+	return call{
+		method: "POST", path: "/v1/reservations", body: bookBody,
+		header: map[string]string{"X-User-ID": "u_123", "Idempotency-Key": key},
+	}
 }
 
 func TestCreateReservation(t *testing.T) {
@@ -145,12 +147,18 @@ func TestCreateReservation_Errors(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"no key", call{method: "POST", path: "/v1/reservations", body: bookBody,
-			header: map[string]string{"X-User-ID": "u_123"}}, nil, 400, "IDEMPOTENCY_KEY_REQUIRED"},
-		{"no user", call{method: "POST", path: "/v1/reservations", body: bookBody,
-			header: map[string]string{"Idempotency-Key": "k"}}, nil, 401, "UNAUTHORIZED"},
-		{"bad user", call{method: "POST", path: "/v1/reservations", body: bookBody,
-			header: map[string]string{"Idempotency-Key": "k", "X-User-ID": "has space"}}, nil, 400, "VALIDATION_FAILED"},
+		{"no key", call{
+			method: "POST", path: "/v1/reservations", body: bookBody,
+			header: map[string]string{"X-User-ID": "u_123"},
+		}, nil, 400, "IDEMPOTENCY_KEY_REQUIRED"},
+		{"no user", call{
+			method: "POST", path: "/v1/reservations", body: bookBody,
+			header: map[string]string{"Idempotency-Key": "k"},
+		}, nil, 401, "UNAUTHORIZED"},
+		{"bad user", call{
+			method: "POST", path: "/v1/reservations", body: bookBody,
+			header: map[string]string{"Idempotency-Key": "k", "X-User-ID": "has space"},
+		}, nil, 400, "VALIDATION_FAILED"},
 		{"sold out", bookCall("k"), fmt.Errorf("hold: %w", domain.ErrSoldOut), 409, "SOLD_OUT"},
 		{"busy", bookCall("k"), domain.ErrSlotBusy, 409, "SLOT_BUSY"},
 		{"mismatch", bookCall("k"), domain.ErrIdempotencyMismatch, 422, "IDEMPOTENCY_MISMATCH"},

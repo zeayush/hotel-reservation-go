@@ -18,7 +18,7 @@ var (
 	errNoRoute                = errors.New("no such route")
 	errPanic                  = errors.New("handler panic")
 	// errLatePayment: the payment was captured after the hold lapsed (N4).
-	errLatePayment            = errors.New("the reservation is no longer awaiting payment; the payment is refunded in full")
+	errLatePayment = errors.New("the reservation is no longer awaiting payment; the payment is refunded in full")
 )
 
 // errorBody is the one error envelope every endpoint uses (§10):

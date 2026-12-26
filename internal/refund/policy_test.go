@@ -36,13 +36,13 @@ func TestTieredBoundaries(t *testing.T) {
 		want   int64
 	}{
 		{200 * time.Hour, 1_800_001},
-		{168 * time.Hour, 1_800_001},              // exactly 7 days: the higher tier
-		{168*time.Hour - time.Minute, 900_000},    // 50%, rounded down
-		{72 * time.Hour, 900_000},                 // 3 days before
-		{48 * time.Hour, 900_000},                 // exactly 48h
-		{47*time.Hour + 59*time.Minute, 0},        // 47h59m
-		{0, 0},                                    // at check-in
-		{-time.Hour, 0},                           // after check-in: no tier reached
+		{168 * time.Hour, 1_800_001},           // exactly 7 days: the higher tier
+		{168*time.Hour - time.Minute, 900_000}, // 50%, rounded down
+		{72 * time.Hour, 900_000},              // 3 days before
+		{48 * time.Hour, 900_000},              // exactly 48h
+		{47*time.Hour + 59*time.Minute, 0},     // 47h59m
+		{0, 0},                                 // at check-in
+		{-time.Hour, 0},                        // after check-in: no tier reached
 	} {
 		got, err := refundAt(t, p, tc.before)
 		if err != nil || got != tc.want {

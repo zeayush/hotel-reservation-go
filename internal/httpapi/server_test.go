@@ -151,8 +151,10 @@ func TestCreateHotel(t *testing.T) {
 		got = in
 		return domain.Hotel{ID: 7, Name: in.Name, Timezone: "Asia/Kolkata", CheckinTime: *in.CheckinTime, OverbookingPct: *in.OverbookingPct}, nil
 	}
-	rec := h.do(t, call{method: "POST", path: "/v1/hotels", admin: true,
-		body: `{"name":"Sea View","timezone":"Asia/Kolkata","checkin_time":"13:30","overbooking_pct":5}`})
+	rec := h.do(t, call{
+		method: "POST", path: "/v1/hotels", admin: true,
+		body: `{"name":"Sea View","timezone":"Asia/Kolkata","checkin_time":"13:30","overbooking_pct":5}`,
+	})
 	wantStatus(t, rec, http.StatusCreated)
 	if got.CheckinTime == nil || *got.CheckinTime != (domain.TimeOfDay{Hour: 13, Minute: 30}) {
 		t.Errorf("checkin_time = %v, want 13:30", got.CheckinTime)
@@ -213,12 +215,16 @@ func TestCreateRoomType(t *testing.T) {
 		if hotelID == 404 {
 			return domain.RoomType{}, fmt.Errorf("create room type: %w", domain.ErrNotFound)
 		}
-		return domain.RoomType{ID: 42, HotelID: hotelID, Name: in.Name, PricePaise: in.PricePaise,
-			RefundPolicy: json.RawMessage(`{"name":"full"}`)}, nil
+		return domain.RoomType{
+			ID: 42, HotelID: hotelID, Name: in.Name, PricePaise: in.PricePaise,
+			RefundPolicy: json.RawMessage(`{"name":"full"}`),
+		}, nil
 	}
 
-	rec := h.do(t, call{method: "POST", path: "/v1/hotels/7/room-types", admin: true,
-		body: `{"name":"Deluxe","price_paise":600000,"refund_policy":null}`})
+	rec := h.do(t, call{
+		method: "POST", path: "/v1/hotels/7/room-types", admin: true,
+		body: `{"name":"Deluxe","price_paise":600000,"refund_policy":null}`,
+	})
 	wantStatus(t, rec, http.StatusCreated)
 	if gotHotel != 7 || got.RefundPolicy != nil {
 		t.Errorf("service got %+v; want hotel 7 and a nil policy for an explicit null", got)
@@ -248,8 +254,10 @@ func TestCreateSlots(t *testing.T) {
 			Skipped: []domain.Date{first.AddDays(1)},
 		}, nil
 	}
-	rec := h.do(t, call{method: "POST", path: "/v1/room-types/42/slots", admin: true,
-		body: `{"from":"2026-12-01","to":"2026-12-03","total_inventory":5}`})
+	rec := h.do(t, call{
+		method: "POST", path: "/v1/room-types/42/slots", admin: true,
+		body: `{"from":"2026-12-01","to":"2026-12-03","total_inventory":5}`,
+	})
 	wantStatus(t, rec, http.StatusOK)
 	var resp createSlotsResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
@@ -259,12 +267,16 @@ func TestCreateSlots(t *testing.T) {
 		t.Errorf("response = %+v", resp)
 	}
 
-	rec = h.do(t, call{method: "POST", path: "/v1/room-types/42/slots", admin: true,
-		body: `{"from":"2026-12-01","to":"2026-12-03"}`})
+	rec = h.do(t, call{
+		method: "POST", path: "/v1/room-types/42/slots", admin: true,
+		body: `{"from":"2026-12-01","to":"2026-12-03"}`,
+	})
 	wantStatus(t, rec, http.StatusBadRequest)
 
-	rec = h.do(t, call{method: "POST", path: "/v1/room-types/42/slots", admin: true,
-		body: `{"from":"01/12/2026","to":"2026-12-03","total_inventory":5}`})
+	rec = h.do(t, call{
+		method: "POST", path: "/v1/room-types/42/slots", admin: true,
+		body: `{"from":"01/12/2026","to":"2026-12-03","total_inventory":5}`,
+	})
 	wantStatus(t, rec, http.StatusBadRequest)
 }
 
@@ -467,7 +479,8 @@ func TestReadyzCaches(t *testing.T) {
 
 func TestServeDrainsThenStops(t *testing.T) {
 	h := newHarness(t)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

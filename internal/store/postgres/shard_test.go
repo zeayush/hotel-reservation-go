@@ -15,8 +15,14 @@ func TestFirstID(t *testing.T) {
 		k, n int
 		want int64
 	}{
-		{0, 0, 2, 2}, {0, 1, 2, 1}, {0, 0, 1, 1}, {5, 0, 1, 6},
-		{4, 0, 2, 6}, {4, 1, 2, 5}, {5, 1, 2, 7}, {7, 2, 3, 8},
+		{0, 0, 2, 2},
+		{0, 1, 2, 1},
+		{0, 0, 1, 1},
+		{5, 0, 1, 6},
+		{4, 0, 2, 6},
+		{4, 1, 2, 5},
+		{5, 1, 2, 7},
+		{7, 2, 3, 8},
 	} {
 		if got := firstID(tt.max, tt.k, tt.n); got != tt.want {
 			t.Errorf("firstID(%d, %d, %d) = %d, want %d", tt.max, tt.k, tt.n, got, tt.want)

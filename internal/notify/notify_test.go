@@ -37,20 +37,28 @@ func TestPayloads_CarryTheTemplateVariables(t *testing.T) {
 		p    Payload
 		want []string
 	}{
-		{domain.KindBookingHeld, BookingHeld(res, "Demo Inn", link),
-			[]string{"reservation_id", "check_in", "check_out", "amount_paise", "pay_link", "hold_expires_at", "hotel_name"}},
+		{
+			domain.KindBookingHeld, BookingHeld(res, "Demo Inn", link),
+			[]string{"reservation_id", "check_in", "check_out", "amount_paise", "pay_link", "hold_expires_at", "hotel_name"},
+		},
 		{domain.KindHoldExpiring, HoldExpiring(res, link), []string{"reservation_id", "pay_link", "hold_expires_at"}},
 		{domain.KindHoldExpired, HoldExpired(res), []string{"reservation_id", "check_in", "check_out"}},
-		{domain.KindBookingConfirmed, BookingConfirmed(res, "Demo Inn", "Deluxe"),
-			[]string{"reservation_id", "check_in", "amount_paise", "check_out", "hotel_name", "room_type"}},
-		{domain.KindCheckinReminder, CheckinReminder(res, "Demo Inn", domain.TimeOfDay{Hour: 14}),
-			[]string{"reservation_id", "check_in", "checkin_time", "hotel_name"}},
+		{
+			domain.KindBookingConfirmed, BookingConfirmed(res, "Demo Inn", "Deluxe"),
+			[]string{"reservation_id", "check_in", "amount_paise", "check_out", "hotel_name", "room_type"},
+		},
+		{
+			domain.KindCheckinReminder, CheckinReminder(res, "Demo Inn", domain.TimeOfDay{Hour: 14}),
+			[]string{"reservation_id", "check_in", "checkin_time", "hotel_name"},
+		},
 		{domain.KindBookingCancelled, BookingCancelled(res), []string{"reservation_id", "refund_amount_paise"}},
 		{domain.KindRefundProcessed, RefundProcessed(res), []string{"reservation_id", "refund_amount_paise"}},
 		{domain.KindLatePaymentRefunded, LatePaymentRefunded(res), []string{"reservation_id", "refund_amount_paise"}},
 		{domain.KindWaitlistJoined, WaitlistJoined(entry, "Demo Inn"), []string{"check_in", "check_out", "hotel_name"}},
-		{domain.KindWaitlistOffer, WaitlistOffer(res, "Demo Inn", link),
-			[]string{"check_in", "check_out", "offer_link", "offer_expires_at", "hotel_name"}},
+		{
+			domain.KindWaitlistOffer, WaitlistOffer(res, "Demo Inn", link),
+			[]string{"check_in", "check_out", "offer_link", "offer_expires_at", "hotel_name"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.kind, func(t *testing.T) {

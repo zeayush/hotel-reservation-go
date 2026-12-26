@@ -441,12 +441,12 @@ func healthcheck(ctx context.Context, addr string) int {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	url := "http://" + net.JoinHostPort(host, port) + "/healthz"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil) //nolint:gosec // the host is our own HTTP_ADDR
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "healthcheck:", err)
 		return exitFailed
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := http.DefaultClient.Do(req) //nolint:gosec // as above
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "healthcheck:", err)
 		return exitFailed

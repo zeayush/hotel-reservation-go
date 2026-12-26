@@ -26,7 +26,7 @@ func stamp(b byte, k, n int) byte {
 	if v > 255 {
 		v -= n
 	}
-	return byte(v)
+	return byte(v) //nolint:gosec // 0 <= v <= 255 for 0 <= k < n <= 256
 }
 
 // ShardOf is the shard an ID was made on, out of n.

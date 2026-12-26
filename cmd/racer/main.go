@@ -39,8 +39,8 @@ import (
 type options struct {
 	url, adminKey, db, invariantPath             string
 	n, inventory, overbooking, nights, daysAhead int
-	timeout                          time.Duration
-	strict                           bool
+	timeout                                      time.Duration
+	strict                                       bool
 }
 
 func main() { os.Exit(run()) }

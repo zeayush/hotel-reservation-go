@@ -181,7 +181,8 @@ func (s *Server) Handler() http.Handler { return s.handler }
 // reports 503 for drain so a load balancer stops routing here, then in-flight
 // requests get up to 15s to finish. It returns nil after a clean shutdown.
 func (s *Server) Run(ctx context.Context, addr string, drain time.Duration) error {
-	ln, err := net.Listen("tcp", addr)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}

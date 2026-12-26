@@ -181,11 +181,15 @@ func TestCreateRoom(t *testing.T) {
 		if in.Number == "101" {
 			return domain.Room{}, fmt.Errorf("create room: %w", domain.ErrConflict)
 		}
-		return domain.Room{ID: 5, HotelID: hotelID, RoomTypeID: in.RoomTypeID, Number: in.Number, Floor: in.Floor,
-			Available: in.Available == nil || *in.Available}, nil
+		return domain.Room{
+			ID: 5, HotelID: hotelID, RoomTypeID: in.RoomTypeID, Number: in.Number, Floor: in.Floor,
+			Available: in.Available == nil || *in.Available,
+		}, nil
 	}
-	rec := h.do(t, call{method: "POST", path: "/v1/hotels/7/rooms", admin: true,
-		body: `{"room_type_id":42,"number":"102","floor":1,"available":false}`})
+	rec := h.do(t, call{
+		method: "POST", path: "/v1/hotels/7/rooms", admin: true,
+		body: `{"room_type_id":42,"number":"102","floor":1,"available":false}`,
+	})
 	wantStatus(t, rec, http.StatusCreated)
 	var resp roomResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
@@ -210,8 +214,10 @@ func TestRates(t *testing.T) {
 		}
 		return 3, nil
 	}
-	rec := h.do(t, call{method: "PUT", path: "/v1/room-types/42/rates", admin: true,
-		body: `{"from":"2027-01-01","to":"2027-01-03","price_paise":900000}`})
+	rec := h.do(t, call{
+		method: "PUT", path: "/v1/room-types/42/rates", admin: true,
+		body: `{"from":"2027-01-01","to":"2027-01-03","price_paise":900000}`,
+	})
 	wantStatus(t, rec, http.StatusOK)
 	var set setRatesResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &set); err != nil || set.Written != 3 {
