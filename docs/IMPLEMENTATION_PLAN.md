@@ -828,7 +828,7 @@ hotel-reservation-go/
 
 ## 16. Conventions
 
-1. **Go 1.25**, golangci-lint v2, gofumpt. No `//nolint` without a reason.
+1. **Go 1.26**, golangci-lint v2, gofumpt. No `//nolint` without a reason.
 2. **Layers:** `cmd` → `httpapi` and jobs → services (`catalog`, `rates`, `inventory`, `booking`, `waitlist`, `refund`) → infrastructure (`store`, `lock`, `payment`, `notify`, `cache`) → `domain`. An import that points upward is a bug.
 3. **Interfaces are declared by the consumer** (`ports.go`). The exceptions are `lock.Locker`, `payment.Provider`, `notify.Notifier` and `refund.Policy`, because their implementation is chosen at run time. `cmd/api` adapts the store's `WithTx` to `booking.Tx`.
 4. **No package-level mutable state.** The logger, clock and ID generator are injected.
